@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           git init -q src
           cd src
-          git remote add origin https://github.com/horizon-rust/horizon
+          git remote add origin https://gitlab.com/horizon-rust/horizon.git
           git fetch -q --depth 1 origin "${{ inputs.ref }}"
           git checkout -q FETCH_HEAD
           git apply --whitespace=nowarn "../oneshot/experiments/${{ inputs.patch }}"

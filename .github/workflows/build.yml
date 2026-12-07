@@ -11,7 +11,7 @@ on:
   # A change to the patches rebuilds the newest releases with them.
   push:
     branches: [main]
-    paths: ['patches/**', '.github/workflows/build.yml']
+    paths: ['patches/**', 'tools/upstream_archive.py', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
       tag:
@@ -24,7 +24,7 @@ concurrency:
   group: oneshot-build
   cancel-in-progress: false
 env:
-  UPSTREAM: horizon-rust/horizon
+  UPSTREAM: https://gitlab.com/horizon-rust/horizon.git
 
 jobs:
   plan:
@@ -44,14 +44,13 @@ jobs:
         run: |
           set -euo pipefail
           # The set of patches: a release built with another set is built again.
-          export PATCHES=$(cat patches/*.patch .github/workflows/build.yml | sha256sum | cut -c1-16)
+          export PATCHES=$(cat patches/*.patch patches/windows-gitlab/*.patch patches/stable/*.patch tools/upstream_archive.py .github/workflows/build.yml | sha256sum | cut -c1-16)
           echo "patches=$PATCHES" >> "$GITHUB_OUTPUT"
-          gh api "repos/$UPSTREAM/releases?per_page=60" > upstream.json
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate > ours.json || echo '[]' > ours.json
+          curl --fail --silent --show-error --retry 3 https://dl.playhorizon.dev/releases.json -o upstream.json
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp | jq 'add // []' > ours.json
           python3 - <<'PY'
-          import json, os, re
+          import json, os, re, subprocess
           upstream = json.load(open('upstream.json'))
-          ours = {r['tag_name'] for r in json.load(open('ours.json'))}
           built = {r.get('body', '') for r in json.load(open('ours.json'))}
           want = os.environ.get('WANT', '').strip()
           def windows(r):
@@ -64,7 +63,12 @@ jobs:
               if m:
                   return m.group(1)
               c = r.get('target_commitish', '')
-              return c if re.fullmatch(r'[0-9a-f]{40}', c) else r['tag_name']
+              if re.fullmatch(r'[0-9a-f]{40}', c or ''):
+                  return c
+              ref = 'refs/tags/' + r['tag_name']
+              rows = subprocess.check_output(['git', 'ls-remote', '--exit-code', os.environ['UPSTREAM'], ref, ref+'^{}'], text=True)
+              refs = dict(line.split()[::-1] for line in rows.splitlines())
+              return refs.get(ref+'^{}', refs[ref])
           if want:
               picks = [r for r in rel if r['tag_name'] == want]
           else:
@@ -74,10 +78,15 @@ jobs:
               stable = [r for r in rel if re.fullmatch(r'v\d+\.\d+\.\d+', r['tag_name'])]
               key = lambda r: r['published_at']
               picks = sorted(nightly, key=key, reverse=True)[:1] + sorted(stable, key=key, reverse=True)[:1]
+          if not picks:
+              raise SystemExit('No matching Windows game release in the official feed')
           jobs = []
           for r in picks:
               tag = r['tag_name']
+              if not re.fullmatch(r'v\d+\.\d+\.\d+|nightly(?:-\d{4}-\d{2}-\d{2})?', tag):
+                  raise SystemExit('Unsupported game tag')
               commit = source_commit(r)
+              if not re.fullmatch(r'[0-9a-f]{40}', commit): raise SystemExit('Invalid source commit')
               # Already built from this commit with these patches (the release notes name both): skip.
               patches = os.environ['PATCHES']
               if not want and any(f'horizon commit: {commit}\n' in (b or '') and f'patches: {patches}' in (b or '') for b in built):
@@ -119,32 +128,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oneshot
+          persist-credentials: false
       - name: The official build of this release
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ matrix.tag }}
+          RELEASE_COMMIT: ${{ matrix.commit }}
         run: |
           set -euo pipefail
-          gh release download "${{ matrix.tag }}" -R "$UPSTREAM" -p horizon-windows-x64.zip -D official
-          (cd official && unzip -q horizon-windows-x64.zip)
-          exe=$(find official -name horizon-client.exe | head -1)
+          python oneshot/tools/upstream_archive.py "$RELEASE_TAG" "$RELEASE_COMMIT" official
+          exe=official/horizon-client.exe
           base=$(sha256sum "$exe" | cut -d' ' -f1)
           echo "BASE=$base" >> "$GITHUB_ENV"
           echo "Official horizon-client.exe: $base"
-          # The rolling nightly may have been rebuilt since the plan: a build must come from the official program's commit.
-          version=$("$exe" --version 2>&1 | head -1 || true)
-          echo "Official version: $version"
-          commit="${{ matrix.commit }}"
-          if [[ -n "${{ matrix.nightly }}" && "$version" != *"${commit:0:7}"* ]]; then
-            echo "::notice::${{ matrix.tag }} is now $version, not ${commit:0:7}; the next run builds it"
-            echo "SKIP=1" >> "$GITHUB_ENV"
-          fi
       - name: Horizon's source at the release's commit
         if: env.SKIP != '1'
         run: |
           set -euo pipefail
           git init -q src
           cd src
-          git remote add origin "https://github.com/$UPSTREAM"
+          git remote add origin "$UPSTREAM"
           git fetch -q --depth 1 origin "${{ matrix.commit }}"
           git checkout -q FETCH_HEAD
           git log -1 --oneline
@@ -163,7 +165,7 @@ jobs:
             name=$(basename "$p" .patch); feature=${name#*-}
             # Older releases have their own port of a patch in patches/stable/ (the code differs there).
             ok=""
-            for candidate in "$p" "../oneshot/patches/stable/$name.patch"; do
+            for candidate in "../oneshot/patches/windows-gitlab/$name.patch" "$p" "../oneshot/patches/stable/$name.patch"; do
               [[ -f "$candidate" ]] || continue
               if git apply --whitespace=nowarn "$candidate"; then ok=1; break; fi
             done
@@ -204,7 +206,7 @@ jobs:
             exit 1
           fi
           if [ "$bin" != horizon-client ]; then cp -f "target/release/$bin.exe" target/release/horizon-client.exe; fi
-          ./target/release/horizon-client.exe --version || true
+          test -s target/release/horizon-client.exe
       - name: Publish
         if: env.SKIP != '1'
         env:
@@ -214,11 +216,13 @@ jobs:
           out=$PWD/out
           mkdir -p "$out"
           cp src/target/release/horizon-client.exe "$out/horizon-client.exe"
-          # Horizon's MIT license goes with every copy of the program.
+          # Ship the license texts from the precise revision being distributed.
           cp src/LICENSE "$out/LICENSE-HORIZON.txt"
           sha=$(sha256sum "$out/horizon-client.exe" | cut -d' ' -f1)
           printf 'base=%s\nsha256=%s\nfeatures=%s\nhorizon=%s\n' "$BASE" "$sha" "$FEATURES" "${{ matrix.version }}" > "$out/build.txt"
-          (cd "$out" && 7z a -tzip -mx=9 horizon-client-oneshot.zip horizon-client.exe LICENSE-HORIZON.txt > /dev/null)
+          license_files=()
+          if [[ -d src/LICENSES ]]; then cp -r src/LICENSES "$out/"; license_files+=(LICENSES); fi
+          (cd "$out" && 7z a -tzip -mx=9 horizon-client-oneshot.zip horizon-client.exe LICENSE-HORIZON.txt "${license_files[@]}" > /dev/null)
           tag="oneshot-${BASE:0:16}"
           notes=$(printf 'Oneshot build of Horizon %s (commit %s), features: %s\n\nhorizon tag: %s\nhorizon commit: %s\nbase: %s\nsha256: %s\npatches: %s\n' \
             "${{ matrix.version }}" "${{ matrix.commit }}" "$FEATURES" "${{ matrix.tag }}" "${{ matrix.commit }}" "$BASE" "$sha" "${{ needs.plan.outputs.patches }}")

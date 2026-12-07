@@ -6,7 +6,7 @@
 
 **[OneshotLauncher.exe](https://github.com/A22D3THLEE/oneshot-horizon-builds/releases/latest)**: pick the newest release named `launcher-v...` (Oneshot Launcher), download `OneshotLauncher.exe` and run it. The launcher updates itself and installs Horizon and its Oneshot builds. Windows may show a SmartScreen warning: the file is not signed yet.
 
-[Horizon](https://github.com/horizon-rust/horizon) (Minecraft Java 26.3 rewritten in Rust) built for Windows with
+[Horizon](https://gitlab.com/horizon-rust/horizon) (Minecraft Java 26.3 rewritten in Rust) built for Windows with
 the small changes Oneshot Launcher needs, for every new Horizon release, by GitHub Actions.
 
 | Patch | What it does |
@@ -19,8 +19,8 @@ the small changes Oneshot Launcher needs, for every new Horizon release, by GitH
 `.github/workflows/build.yml`, every 4 hours and by hand:
 
 1. finds the newest Horizon nightly and stable release with a Windows build that isn't built here yet;
-2. downloads the official `horizon-windows-x64.zip` and takes the SHA-256 of its `horizon-client.exe`;
-3. checks out Horizon's source at the release's commit and applies `patches/*.patch`;
+2. reads [the official download feed](https://dl.playhorizon.dev/releases.json), verifies the signed checksums, downloads the official `horizon-windows-x64.zip` and takes the SHA-256 of its `horizon-client.exe`;
+3. checks out the matching commit from GitLab and applies the Windows patches (`patches/windows-gitlab/` for the reorganized source tree);
 4. builds `horizon-client` as Horizon's own release workflow does (MSVC, `+crt-static`, `HORIZON_VERSION`,
    `HORIZON_NIGHTLY`);
 5. publishes the release `oneshot-<first 16 hex of the official SHA-256>` with `horizon-client-oneshot.zip` and
