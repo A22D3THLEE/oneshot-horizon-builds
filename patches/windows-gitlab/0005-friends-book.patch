@@ -535,3 +535,48 @@ diff --git a/crates/horizon-friends/src/lib.rs b/crates/horizon-friends/src/lib.
                  }
              }
              let _ = plain_out.shutdown(std::net::Shutdown::Both);
+diff --git a/Cargo.lock b/Cargo.lock
+index 3d27dbf8..b184705d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1947,6 +1947,7 @@ dependencies = [
+  "horizon-command",
+  "horizon-core",
+  "horizon-engine-slots",
++ "horizon-friends",
+  "horizon-game-discovery",
+  "horizon-guest-stack",
+  "horizon-hdr",
+diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
+index 7d0f44e3..2aca713d 100644
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -16,6 +16,7 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
+ path = "../horizon-client/src/client_lib.rs"
+ 
+ [dependencies]
++horizon-friends = { path = "../horizon-friends", optional = true }
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
+ horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+@@ -129,6 +130,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+ 
+ [features]
++friends = ["dep:horizon-friends"]
+ # Scoped observations for compiled-guest executor tests only.
+ test-payload-probe = []
+ # Isolated server-publication slots for resource-backed game fixtures only.
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index fbb552e2..78f93dac 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -151,7 +151,7 @@ controllers = ["horizon-client-lib/controllers", "dep:gilrs", "dep:horizon-duals
+ horizon-extras = ["friends"]
+ # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is
+ # horizon-friends' `game` side, which horizon-official registers (`horizon_hooks::tunnel`).
+-friends = ["dep:horizon-friends"]
++friends = ["dep:horizon-friends", "horizon-client-lib/friends"]
+ # Records the call sites of mob random draws (`mob_ai_probe` traces).
+ rng-trace = ["horizon-core/rng-trace", "horizon-client-lib/rng-trace"]
+ # horizon-client-lib's own `default` (only `audio` and `controllers`, which `audio` and `controllers` above turn on
