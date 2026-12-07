@@ -165,12 +165,18 @@ jobs:
             name=$(basename "$p" .patch); feature=${name#*-}
             # Older releases have their own port of a patch in patches/stable/ (the code differs there).
             ok=""
-            for candidate in "../oneshot/patches/windows-gitlab/$name.patch" "$p" "../oneshot/patches/stable/$name.patch"; do
+            candidates=("../oneshot/patches/windows-gitlab/$name.patch" "$p")
+            if [[ "${{ matrix.tag }}" == v0.2.97 ]]; then
+              candidates=("../oneshot/patches/stable/$name.patch" "$p")
+            fi
+            for candidate in "${candidates[@]}"; do
               [[ -f "$candidate" ]] || continue
               if git apply --whitespace=nowarn "$candidate"; then ok=1; break; fi
             done
             if [[ -n "$ok" ]]; then
               echo "Applied $name"; features="${features:+$features,}$feature"
+            elif [[ "${{ matrix.tag }}" == v0.2.97 ]]; then
+              echo "::error::Stable v0.2.97 requires $name"; exit 1
             elif [[ "$name" == 0001-* ]]; then
               if [[ "${{ matrix.tag }}" == nightly* ]]; then
                 echo "::error::$name does not apply to ${{ matrix.tag }}; the patch needs porting"; exit 1

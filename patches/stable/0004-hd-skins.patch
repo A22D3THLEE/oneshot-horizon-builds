@@ -1,0 +1,925 @@
+Stable cape renderer backported from Horizon commit e2b2b2ccd (Players wear their capes).
+HD atlas allocation and offline picture exchange adapted for v0.2.97.
+
+diff --git a/crates/horizon-client/examples/probe/camera_probe.rs b/crates/horizon-client/examples/probe/camera_probe.rs
+index 38f3c23b..e8cffd88 100644
+--- a/crates/horizon-client/examples/probe/camera_probe.rs
++++ b/crates/horizon-client/examples/probe/camera_probe.rs
+@@ -302,7 +302,7 @@ fn avatar(c: &Value, out: &mut impl Write) -> Result<()> {
+     for op in c["ops"].as_array().unwrap() {
+         let name = op[0].as_str().unwrap();
+         match name {
+-            "tick" => state.tick(),
++            "tick" => state.tick([0.0; 3]),
+             "move" => state.add_walked(fl(&op[1]), fl(&op[2])),
+             "bob" => state.update_bob(b(&op[1]) && !b(&op[2]) && !b(&op[3]), vec3(&op[4])),
+             "reset" => state.reset_bob(),
+diff --git a/crates/horizon-client/src/camera.rs b/crates/horizon-client/src/camera.rs
+index 75cbc025..e1fcc7aa 100644
+--- a/crates/horizon-client/src/camera.rs
++++ b/crates/horizon-client/src/camera.rs
+@@ -653,18 +653,57 @@ pub fn modify_fov_based_on_death_or_fluid(
+     fov
+ }
+ 
+-/// `ClientAvatarState`: the walked distance and view bob of a player.
++/// `ClientAvatarState`: the walked distance, view bob and cloak of a player.
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+ pub struct AvatarBob {
+     pub walk_dist: f32,
+     pub walk_dist_o: f32,
+     pub bob: f32,
+     pub bob_o: f32,
++    /// `xCloak`, `yCloak`, `zCloak`: a point trailing the player, which the cape leans from.
++    pub cloak: [f64; 3],
++    pub cloak_o: [f64; 3],
+ }
+ impl AvatarBob {
+-    /// `ClientAvatarState.tick` (at the start of `AbstractClientPlayer.tick`).
+-    pub fn tick(&mut self) {
++    /// `ClientAvatarState.tick` (at the start of `AbstractClientPlayer.tick`)
++    /// with the player's position then: `moveCloak` eases the cloak a quarter
++    /// of the way there, or puts it there from 10 blocks away.
++    pub fn tick(&mut self, position: [f64; 3]) {
+         self.walk_dist_o = self.walk_dist;
++        self.cloak_o = self.cloak;
++        for i in 0..3 {
++            let d = position[i] - self.cloak[i];
++            if d > 10.0 || d < -10.0 {
++                self.cloak[i] = position[i];
++                self.cloak_o[i] = position[i];
++            } else {
++                self.cloak[i] += d * 0.25;
++            }
++        }
++    }
++    /// `AvatarRenderer.extractCapeState`: the cape's `capeFlap`, `capeLean`
++    /// and `capeLean2` (degrees) for the player at `position` (interpolated)
++    /// with its body turned `body_yaw` and its `fallFlyingScale`.
++    pub fn cape(
++        &self,
++        partial: f32,
++        position: [f64; 3],
++        body_yaw: f32,
++        fall_flying_scale: f32,
++    ) -> [f32; 3] {
++        let d: [f64; 3] = std::array::from_fn(|i| {
++            lerp_d(f64::from(partial), self.cloak_o[i], self.cloak[i]) - position[i]
++        });
++        let rad = f64::from(body_yaw * DEG_TO_RAD);
++        let (sin, cos) = (f64::from(trig::sin(rad)), f64::from(-trig::cos(rad)));
++        let mut flap = (d[1] as f32 * 10.0).clamp(-6.0, 32.0);
++        let lean = ((d[0] * sin + d[2] * cos) as f32 * 100.0 * (1.0 - fall_flying_scale))
++            .clamp(0.0, 150.0);
++        let lean2 = ((d[0] * cos - d[2] * sin) as f32 * 100.0).clamp(-20.0, 20.0);
++        let bob = self.interpolated_bob(partial);
++        let walk = lerp(partial, self.walk_dist_o, self.walk_dist);
++        flap += trig::sin(f64::from(walk * 6.0)) * 32.0 * bob;
++        [flap, lean, lean2]
+     }
+     /// `LocalPlayer.move`: `addWalkedDistance(Mth.length(dx, dz) * 0.6F)`
+     /// with the float horizontal displacement.
+@@ -795,6 +834,23 @@ pub fn spinning_effect_matrix(intensity: f32, angle_degrees: f32) -> glam::Mat4
+ 
+ #[cfg(test)]
+ mod tests {
++    /// `moveCloak` trails a quarter of the way, jumps from 10 blocks away; the
++    /// cape leans back as the player walks forward (south, body yaw 0).
++    #[test]
++    fn the_cloak_trails_the_player() {
++        let mut a = super::AvatarBob::default();
++        a.tick([0.0, 64.0, 0.0]);
++        assert_eq!((a.cloak, a.cloak_o), ([0.0, 64.0, 0.0], [0.0, 64.0, 0.0]));
++        a.tick([0.0, 64.0, 1.0]);
++        assert_eq!(a.cloak, [0.0, 64.0, 0.25]);
++        let [flap, lean, lean2] = a.cape(1.0, [0.0, 64.0, 1.0], 0.0, 0.0);
++        assert_eq!((flap, lean, lean2), (0.0, 75.0, 0.0));
++        // Falling lifts the flap, at most 32 degrees.
++        assert_eq!(a.cape(1.0, [0.0, 60.0, 0.25], 0.0, 0.0)[0], 32.0);
++        // Gliding takes the lean away.
++        assert_eq!(a.cape(1.0, [0.0, 64.0, 1.0], 0.0, 1.0)[1], 0.0);
++    }
++
+     #[test]
+     fn depth_far_covers_the_cloud_range() {
+         // renderDistance 2 with the default Cloud Distance (128 chunks).
+diff --git a/crates/horizon-client/src/game/creatures.rs b/crates/horizon-client/src/game/creatures.rs
+index 60d32755..dac284a7 100644
+--- a/crates/horizon-client/src/game/creatures.rs
++++ b/crates/horizon-client/src/game/creatures.rs
+@@ -4429,15 +4429,10 @@ impl Game<'_> {
+                 out,
+             );
+             if &*mob.kind.id == "minecraft:player" {
+-                // PlayerRenderer's WingsLayer and SpinAttackEffectLayer.
+-                self.player_elytra_geometry(
+-                    mob,
+-                    mob.extra.chest.as_deref(),
+-                    camera,
+-                    alpha as f32,
+-                    packed,
+-                    out,
+-                );
++                // PlayerRenderer's CapeLayer, WingsLayer and SpinAttackEffectLayer.
++                let chest = mob.extra.chest.as_deref();
++                self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
++                self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
+                 self.spin_attack_geometry(mob, camera, alpha as f32, packed, out);
+             }
+             self.mob_block_geometry(mob, camera, alpha, packed, out);
+diff --git a/crates/horizon-client/src/game/fov.rs b/crates/horizon-client/src/game/fov.rs
+index bda915aa..40ee2f05 100644
+--- a/crates/horizon-client/src/game/fov.rs
++++ b/crates/horizon-client/src/game/fov.rs
+@@ -164,7 +164,7 @@ impl Game<'_> {
+             (p.position.x - start[0]) as f32,
+             (p.position.z - start[2]) as f32,
+         );
+-        self.avatar.tick();
++        self.avatar.tick(start);
+         self.avatar
+             .update_bob(ground && alive && !swimming, velocity);
+         if riding {
+diff --git a/crates/horizon-client/src/game/perspective.rs b/crates/horizon-client/src/game/perspective.rs
+index 9eb56338..17626855 100644
+--- a/crates/horizon-client/src/game/perspective.rs
++++ b/crates/horizon-client/src/game/perspective.rs
+@@ -124,7 +124,8 @@ impl CameraType {
+ }
+ /// The player's model type (`PlayerModel` with the default skin).
+ pub(super) fn player_type(root: &Path) -> Option<Arc<MobType>> {
+-    horizon_client::mobs::load_model(root, "minecraft:player#main").map(|model| {
++    let models = horizon_client::mobs::EntityModelDocument::load(root).ok()?;
++    models.model("minecraft:player#main").map(|model| {
+         Arc::new(MobType {
+             id: "minecraft:player".into(),
+             // Players render as a humanoid; the species only drives local AI.
+@@ -158,10 +159,14 @@ pub(super) fn player_type(root: &Path) -> Option<Arc<MobType>> {
+             ambient_interval: 80,
+             flags: Default::default(),
+             model: Arc::new(model),
+-            // PlayerModel's slim arms, for slim skins.
+-            layers: horizon_client::mobs::load_model(root, "minecraft:player_slim#main")
+-                .map(|slim| [("player_slim#main".to_owned(), Arc::new(slim))].into())
+-                .unwrap_or_default(),
++            // PlayerModel's slim arms, for slim skins, and PlayerCapeModel.
++            layers: ["player_slim#main", "player#cape"]
++                .into_iter()
++                .filter_map(|key| {
++                    let model = models.model(&format!("minecraft:{key}"))?;
++                    Some((key.to_owned(), Arc::new(model)))
++                })
++                .collect(),
+             texture: "entity/player/wide/steve".into(),
+             brain: Brain::Passive,
+             anim: Anim::Humanoid { zombie_arms: false },
+@@ -357,6 +362,7 @@ impl Game<'_> {
+         let off = self.offhand.as_ref().map(|s| s.item.clone());
+         let riding = self.riding.is_some();
+         let hurt = p.health.hurt_animation_time;
++        let avatar = self.avatar;
+         let Some(m) = self.player_model.as_mut() else {
+             return;
+         };
+@@ -427,6 +433,13 @@ impl Game<'_> {
+         m.extra.ints[5] = charge_duration;
+         m.extra.elytra.tick(fall_flying, crouching, velocity);
+         m.extra.swim.tick(visually_swimming, in_water);
++        // The local player's ClientAvatarState, its cloak in the model's frame
++        // (the model stands 0.125 lower while crouching).
++        m.extra.avatar = avatar;
++        if crouching {
++            m.extra.avatar.cloak[1] -= 0.125;
++            m.extra.avatar.cloak_o[1] -= 0.125;
++        }
+         m.extra.swing_right_arm = swing_right_arm;
+         m.hurt_time = hurt;
+     }
+@@ -474,14 +487,9 @@ impl Game<'_> {
+             &self.player_armor_layers(),
+             out,
+         );
+-        self.player_elytra_geometry(
+-            m,
+-            self.armor[1].as_ref().map(|s| &*s.item),
+-            camera,
+-            alpha as f32,
+-            packed,
+-            out,
+-        );
++        let chest = self.armor[1].as_ref().map(|s| &*s.item);
++        self.player_cape_geometry(m, chest, camera, alpha as f32, packed, out);
++        self.player_elytra_geometry(m, chest, camera, alpha as f32, packed, out);
+         self.spin_attack_geometry(m, camera, alpha as f32, packed, out);
+         self.held_item_geometry(m, camera, alpha, packed, true, out);
+         // LivingEntity.isCurrentlyGlowing: the Glowing effect. A server's client is
+@@ -546,14 +554,9 @@ impl Game<'_> {
+             &self.player_armor_layers(),
+             &mut verts,
+         );
+-        self.player_elytra_geometry(
+-            &m,
+-            self.armor[1].as_ref().map(|s| &*s.item),
+-            camera,
+-            1.0,
+-            240 | 240 << 8,
+-            &mut verts,
+-        );
++        let chest = self.armor[1].as_ref().map(|s| &*s.item);
++        self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
++        self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
+         self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
+         let height = if m.extra.crouching { 1.5 } else { 1.8 };
+         // PictureInPictureRenderer: the box centre, (size, size, -size);
+@@ -612,9 +615,12 @@ impl Game<'_> {
+         let Some((texture, _)) = assets.equipment.get(asset).and_then(|k| k.get("wings")) else {
+             return;
+         };
++        // WingsLayer.getPlayerElytraTexture: a player's cape texture has its elytra.
++        let sprites = &self.gui.atlas.sprites;
++        let rect = m.cape.as_deref().and_then(|c| sprites.get(c));
+         let (Some(model), Some(rect)) = (
+             assets.player.get("elytra"),
+-            self.gui.atlas.sprites.get(texture),
++            rect.or_else(|| sprites.get(texture)),
+         ) else {
+             return;
+         };
+@@ -641,6 +647,48 @@ impl Game<'_> {
+             out,
+         );
+     }
++    /// `CapeLayer` for a player wearing `chest`: no cape under an elytra's
++    /// wings, and moved out over a chestplate.
++    pub(super) fn player_cape_geometry(
++        &self,
++        m: &Mob,
++        chest: Option<&str>,
++        camera: glam::DVec3,
++        partial: f32,
++        light: u32,
++        out: &mut Vec<horizon_client::mesher::Vertex>,
++    ) {
++        let Some(rect) = m
++            .cape
++            .as_deref()
++            .and_then(|c| self.gui.atlas.sprites.get(c))
++        else {
++            return;
++        };
++        if horizon_client::mobs::trader::is_invisible(m) {
++            return;
++        }
++        let layers = chest
++            .and_then(|item| self.res.items().get(item))
++            .and_then(|i| i.equip_asset.as_ref())
++            .and_then(|asset| self.armor_stand_assets.equipment.get(asset));
++        if layers.is_some_and(|k| k.contains_key("wings")) {
++            return;
++        }
++        let mut base = horizon_client::mobs::render::base_transform(m, partial, camera);
++        if layers.is_some_and(|k| k.contains_key("humanoid")) {
++            base *= glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.053125, 0.06875));
++        }
++        horizon_client::mobs::render::cape(
++            m,
++            partial,
++            base,
++            [rect.u0, rect.v0, rect.u1, rect.v1],
++            light,
++            self.res.mob_data(),
++            out,
++        );
++    }
+     /// `SpinAttackEffectLayer`: Riptide's two boxes turning around a spinning
+     /// player (`SpinAttackEffectModel.setupAnim`).
+     pub(super) fn spin_attack_geometry(
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index e05e1f9e..e3795b65 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -3139,6 +3139,8 @@ impl Game<'_> {
+         let mut resolved: Vec<(u128, String)> = Vec::new();
+         // PlayerSkin.model of each resolved skin: the textures' `slim`.
+         let mut slim = std::collections::HashSet::new();
++        // PlayerSkin.cape of each resolved skin.
++        let mut capes: HashMap<u128, String> = HashMap::new();
+         for (uuid, textures) in entries {
+             // PlayerInfo.createSkinLookup: only the local player's own skin
+             // may be unsigned.
+@@ -3152,35 +3154,58 @@ impl Game<'_> {
+                 if textures.slim {
+                     slim.insert(uuid);
+                 }
++                if let Some(cape) = horizon_client::skins::cape(&textures) {
++                    capes.insert(uuid, cape);
++                }
+                 resolved.push((uuid, skin));
+             }
+         }
+-        // Oneshot (skin_share.rs): a player's own skin picture, where no signed skin of theirs shows. Decoded
+-        // once; again only when the atlas dropped it.
++        // Oneshot (skin_share.rs): the other players' own skin and cape pictures, where no signed skin or cape of
++        // theirs shows. Decoded once; again only when the atlas dropped them.
+         let pictures: Vec<(u128, String)> = self
+             .remote
+             .as_ref()
+-            .map(|r| r.oneshot_skins.iter().map(|(u, v)| (*u, v.clone())).collect())
++            .map(|r| {
++                r.oneshot_skins
++                    .iter()
++                    .filter(|(u, _)| **u != local)
++                    .map(|(u, v)| (*u, v.clone()))
++                    .collect()
++            })
+             .unwrap_or_default();
+         for (uuid, value) in pictures {
+-            if resolved.iter().any(|(u, _)| *u == uuid) {
++            let need_skin = !resolved.iter().any(|(u, _)| *u == uuid);
++            let need_cape = !capes.contains_key(&uuid);
++            if !need_skin && !need_cape {
+                 continue;
+             }
+             let key = horizon_client::skin_share::key(&value);
+             let skin_at = format!("oneshot/skin_{key}");
++            let cape_at = format!("capes/oneshot_{key}");
++            let stored =
++                |s: &Self, at: &str| s.skin_slots.iter().any(|(name, _)| name == at) && s.gui.atlas.sprites.contains_key(at);
+             let known = self
+                 .remote
+                 .as_ref()
+                 .and_then(|r| r.oneshot_pictures.get(&key).copied());
+             let info = match known {
+-                Some(info) if !info.0 || self.show_skin(&skin_at) => info,
++                Some(info)
++                    if (!info.0 || stored(self, &skin_at)) && (!info.2 || stored(self, &cape_at)) =>
++                {
++                    info
++                }
+                 _ => {
+                     let read = horizon_client::skin_share::Pictures::read(&value);
+                     let info = read.as_ref().map_or((false, false, false), |p| {
+                         (p.skin.is_some(), p.slim, p.cape.is_some())
+                     });
+-                    if let Some(rgba) = read.and_then(|p| p.skin) {
+-                        self.store_skin(skin_at.clone(), rgba);
++                    if let Some(p) = read {
++                        if let Some(rgba) = p.skin {
++                            self.store_skin(skin_at.clone(), rgba);
++                        }
++                        if let Some(rgba) = p.cape {
++                            self.store_skin(cape_at.clone(), rgba);
++                        }
+                     }
+                     if let Some(r) = self.remote.as_mut() {
+                         r.oneshot_pictures.insert(key.clone(), info);
+@@ -3188,14 +3213,42 @@ impl Game<'_> {
+                     info
+                 }
+             };
+-            if info.0 {
++            if need_skin && info.0 {
+                 if info.1 {
+                     slim.insert(uuid);
+                 }
+                 resolved.push((uuid, skin_at));
+             }
++            if need_cape && info.2 {
++                capes.insert(uuid, cape_at);
++            }
++        }
++        // An offline name's skin from the launcher, where neither the server
++        // nor an account gives the local player one.
++        if !resolved.iter().any(|(u, _)| *u == local)
++            && let Some((rgba, is_slim)) = horizon_client::skins::offline_skin()
++        {
++            const OFFLINE: &str = "horizon/offline_skin";
++            if !self.skin_slots.iter().any(|(name, _)| name == OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
++                self.store_skin(OFFLINE.into(), rgba.clone());
++            }
++            if *is_slim {
++                slim.insert(local);
++            }
++            resolved.push((local, OFFLINE.into()));
++        }
++        // An offline name's cape from the launcher, where the profile has none.
++        if !capes.contains_key(&local)
++            && let Some(rgba) = horizon_client::skins::offline_cape()
++        {
++            const OFFLINE: &str = "capes/offline";
++            if !self.skin_slots.iter().any(|(name, _)| name == OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
++                self.store_skin(OFFLINE.into(), rgba.to_vec());
++            }
++            capes.insert(local, OFFLINE.into());
+         }
+         resolved.retain(|(_, skin)| !skin.starts_with("skins/") || self.again_skin(skin));
++        capes.retain(|_, cape| self.again_skin(cape));
+         // PlayerInfo.getSkin: the downloaded skin and its model, else the
+         // profile's default skin (DefaultPlayerSkin.get), slim or wide.
+         let skin_of = |skins: &HashMap<u128, String>, uuid: u128| match skins.get(&uuid) {
+@@ -3227,12 +3280,18 @@ impl Game<'_> {
+             {
+                 mob.skin = Some(skin);
+                 mob.slim = is_slim;
++                mob.cape = capes.get(&uuid).cloned();
+             }
+         }
+         if let Some(mob) = self.player_model.as_mut() {
+             let (skin, is_slim) = skin_of(&skins, own);
+             mob.skin = Some(skin);
+             mob.slim = is_slim;
++            // Avatar.isModelPartShown(CAPE): the Skin Customization option.
++            mob.cape = capes
++                .get(&own)
++                .filter(|_| self.settings.file.bool("modelPart_cape"))
++                .cloned();
+         }
+         // ClientMannequin.updateSkin (PlayerSkinRenderCache.lookup): a
+         // mannequin's DATA_PROFILE `textures` property resolves like a
+@@ -3308,19 +3367,24 @@ impl Game<'_> {
+     /// Puts a downloaded skin in an atlas skin slot: a free one, else the
+     /// least recently shown.
+     pub(super) fn store_skin(&mut self, location: String, rgba: Vec<u8>) {
+-        use horizon_client::hud::SKIN_SLOTS;
+-        let slot = if self.skin_slots.len() < SKIN_SLOTS {
+-            self.skin_slots.len()
++        use horizon_client::hud::{HD_SKIN_SIZE, HD_SKIN_SLOTS, SKIN_SLOTS};
++        let hd = rgba.len() == (HD_SKIN_SIZE * HD_SKIN_SIZE * 4) as usize;
++        let (first, count, side) = if hd { (SKIN_SLOTS, HD_SKIN_SLOTS, HD_SKIN_SIZE) } else { (0, SKIN_SLOTS, 64) };
++        let pool = first..first + count;
++        let slot = if let Some(slot) = pool.clone().find(|i| !self.skin_slots.iter().any(|(_, used)| used == i)) {
++            slot
+         } else {
+-            let (old, slot) = self.skin_slots.remove(0);
++            let Some(i) = self.skin_slots.iter().position(|(_, used)| pool.contains(used)) else { return };
++            let (old, slot) = self.skin_slots.remove(i);
+             self.gui.atlas.sprites.remove(&old);
+             slot
+         };
+-        let Some(rect) = self
++        let sprite = if hd { format!("horizon/skin-hd{}",slot-first) } else { format!("horizon/skin{slot}") };
++        let Some(mut rect) = self
+             .gui
+             .atlas
+             .sprites
+-            .get(&format!("horizon/skin{slot}"))
++            .get(&sprite)
+             .copied()
+         else {
+             return;
+@@ -3329,10 +3393,14 @@ impl Game<'_> {
+         self.map_patches.push(horizon_client::font::Patch {
+             x: (rect.u0 * w).round() as u32,
+             y: (rect.v0 * h).round() as u32,
+-            width: 64,
+-            height: 64,
++            width: side,
++            height: side,
+             rgba,
+         });
++        // A cape is a 64x32 texture in the top half of the slot (skins::process_cape).
++        if location.starts_with("capes/") {
++            rect.v1 = (rect.v0 + rect.v1) / 2.0;
++        }
+         self.gui.atlas.sprites.insert(location.clone(), rect);
+         self.skin_slots.push((location, slot));
+     }
+diff --git a/crates/horizon-client/src/hud.rs b/crates/horizon-client/src/hud.rs
+index fda0094d..d3b9727b 100644
+--- a/crates/horizon-client/src/hud.rs
++++ b/crates/horizon-client/src/hud.rs
+@@ -94,6 +94,8 @@ pub const MINIMAP_SPRITE: &str = "horizon/minimap";
+ /// is not stored again, and its player falls back to the default skin, so
+ /// the slots must cover a busy server's player list.
+ pub const SKIN_SLOTS: usize = 128;
++pub const HD_SKIN_SIZE: u32 = 128;
++pub const HD_SKIN_SLOTS: usize = 16;
+ /// Reused by the visible rows of the classic world selector.
+ pub const WORLD_ICON_SLOTS: usize = 32;
+ /// Atlas slots for the pack icons on the pack screen, one per icon drawn
+@@ -304,6 +306,9 @@ impl HudAtlas {
+         for i in 0..SKIN_SLOTS {
+             images.push((format!("horizon/skin{i}"), 64, 64, vec![0; 64 * 64 * 4]));
+         }
++        for i in 0..HD_SKIN_SLOTS {
++            images.push((format!("horizon/skin-hd{i}"), HD_SKIN_SIZE, HD_SKIN_SIZE, vec![0; (HD_SKIN_SIZE*HD_SKIN_SIZE*4) as usize]));
++        }
+         for i in 0..TRIM_SLOTS {
+             images.push((
+                 format!("horizon/trim{i}"),
+diff --git a/crates/horizon-client/src/mobs.rs b/crates/horizon-client/src/mobs.rs
+index 03d6751c..ed24a4b7 100644
+--- a/crates/horizon-client/src/mobs.rs
++++ b/crates/horizon-client/src/mobs.rs
+@@ -749,6 +749,8 @@ pub struct Extra {
+     pub main_hand_left: bool,
+     pub elytra: ElytraAnimation,
+     pub swim: SwimAnimation,
++    /// `ClientAvatarState` of a player: the cloak, bob and walked distance its cape swings with.
++    pub avatar: crate::camera::AvatarBob,
+     /// The arm the current swing moves (`currentSwing.hand().asArm`): `Some(true)`
+     /// for the right arm.
+     pub swing_right_arm: Option<bool>,
+@@ -943,6 +945,9 @@ pub struct Mob {
+     pub skin: Option<String>,
+     /// `PlayerSkin.model` is `SLIM`: the player model with 3-pixel arms.
+     pub slim: bool,
++    /// `PlayerSkin.cape`: a player's cape texture, once every download of
++    /// its skin is ready.
++    pub cape: Option<String>,
+     /// A mannequin's `DATA_PROFILE` (ResolvableProfile): the profile's
+     /// `textures` property resolves to `skin` like a player's.
+     pub profile: Option<horizon_protocol::entity_data::Profile>,
+@@ -1930,6 +1935,7 @@ impl Mob {
+             outbox: Vec::new(),
+             skin: None,
+             slim: false,
++            cape: None,
+             profile: None,
+             attrs: Attrs {
+                 speed: kind.speed,
+@@ -2699,6 +2705,8 @@ impl Mob {
+     /// player from its synched pose and flags: the glide count, the wings
+     /// (`elytraAnimationState`) and the swim amount (`updateSwimAmount`).
+     pub fn tick_avatar_pose(&mut self, in_water: bool) {
++        let (p, v) = (self.previous, self.velocity);
++        let on_ground_alive = self.on_ground && self.alive();
+         let e = &mut self.extra;
+         e.fall_fly_ticks = if e.fall_flying {
+             e.fall_fly_ticks + 1
+@@ -2710,6 +2718,17 @@ impl Mob {
+         let visually = e.synced_pose == 3 || (!e.fall_flying && e.synced_pose == 1);
+         e.elytra.tick(e.fall_flying, e.crouching, self.velocity);
+         e.swim.tick(visually, in_water);
++        // AbstractClientPlayer.tick's ClientAvatarState.tick (from where the
++        // player was before this tick's move), RemotePlayer.aiStep's
++        // updateBob and rideTick's resetBob.
++        e.avatar.tick([p.x, p.y, p.z]);
++        if e.passenger {
++            e.avatar.reset_bob();
++        } else {
++            let swimming = e.synced_pose == 3;
++            e.avatar
++                .update_bob(on_ground_alive && !swimming, [v.x, v.y, v.z]);
++        }
+     }
+ }
+ 
+diff --git a/crates/horizon-client/src/mobs/render.rs b/crates/horizon-client/src/mobs/render.rs
+index 195a27cf..2a23c35e 100644
+--- a/crates/horizon-client/src/mobs/render.rs
++++ b/crates/horizon-client/src/mobs/render.rs
+@@ -1212,6 +1212,48 @@ pub fn render_with(
+         out,
+     );
+ }
++/// `CapeLayer.submit` with `PlayerCapeModel`: the player model's body posed
++/// as the player's, its cape turned by `ModelPart.rotateBy` with the cape's
++/// flap and leans. `base` is the player's root transform (moved out over a
++/// chestplate); `uv` the cape texture.
++#[allow(clippy::too_many_arguments)]
++pub fn cape(
++    m: &Mob,
++    alpha: f32,
++    base: glam::Mat4,
++    uv: [f32; 4],
++    light: u32,
++    data: &MobData,
++    out: &mut Vec<Vertex>,
++) {
++    let Some(model) = m.kind.layer("player#cape") else {
++        return;
++    };
++    let s = anim::state(m, alpha);
++    let mut poses = Poses::new(model);
++    anim::setup(m, &s, &mut poses, &data.animations);
++    let a = f64::from(alpha);
++    let at = [
++        m.previous.x + (m.position.x - m.previous.x) * a,
++        m.previous.y + (m.position.y - m.previous.y) * a,
++        m.previous.z + (m.position.z - m.previous.z) * a,
++    ];
++    let body = m.previous_body_yaw + wrap(m.body_yaw - m.previous_body_yaw) * alpha;
++    // LivingEntityRenderState.fallFlyingScale.
++    let ticks = m.extra.fall_fly_ticks as f32 + alpha;
++    let gliding = (ticks * ticks / 100.0).clamp(0.0, 1.0);
++    let [flap, lean, lean2] = m.extra.avatar.cape(alpha, at, body, gliding);
++    let pose = poses.get("cape");
++    let by = glam::Quat::from_rotation_y(-PI)
++        * glam::Quat::from_rotation_x((6.0 + lean / 2.0 + flap).to_radians())
++        * glam::Quat::from_rotation_z((lean2 / 2.0).to_radians())
++        * glam::Quat::from_rotation_y((180.0 - lean2 / 2.0).to_radians());
++    let now = glam::Quat::from_euler(glam::EulerRot::ZYX, pose[5], pose[4], pose[3]);
++    let (z, y, x) = (now * by).to_euler(glam::EulerRot::ZYX);
++    (pose[3], pose[4], pose[5]) = (x, y, z);
++    // RenderTypes.entitySolid with OverlayTexture.NO_OVERLAY.
++    draw(model, base, &poses, uv, 0xFFFF_FFFF, light, 0, out);
++}
+ /// A mob drawn under `origin` instead of at its position (the spinning mob
+ /// of `SpawnerRenderer.submitEntityInSpawner`).
+ pub fn render_posed(
+diff --git a/crates/horizon-client/src/skin_share.rs b/crates/horizon-client/src/skin_share.rs
+index 1fef105b..24f40392 100644
+--- a/crates/horizon-client/src/skin_share.rs
++++ b/crates/horizon-client/src/skin_share.rs
+@@ -34,8 +34,8 @@ const MAX_VALUE: usize = 8192;
+ const MAX_SIGNATURE: usize = 1024;
+ /// A profile property's value is a protocol string of at most 32767 characters.
+ const MAX_PICTURES: usize = 32_000;
+-/// A skin PNG is at most 64x64, a cape at most 512x256 (HD capes); larger files are not sent.
+-const MAX_SKIN_PNG: usize = 16 * 1024;
++/// A skin PNG is at most 128x128 (HD skins), a cape at most 512x256 (HD capes); larger files are not sent.
++const MAX_SKIN_PNG: usize = 22 * 1024;
+ const MAX_CAPE_PNG: usize = 8 * 1024;
+ const PICTURES_LINE: &str = "oneshot-skin ";
+ 
+@@ -133,10 +133,20 @@ fn pictures_from_launcher() -> Option<String> {
+         json["cape"] = base64_encode(cape).into();
+     }
+     let text = json.to_string();
++    if text.len() <= MAX_PICTURES {
++        return Some(text);
++    }
++    // An HD skin and a cape together can be too long for the property: the
++    // skin goes alone.
++    if skin.is_none() {
++        return None;
++    }
++    json.as_object_mut()?.remove("cape");
++    let text = json.to_string();
+     (text.len() <= MAX_PICTURES).then_some(text)
+ }
+ 
+-/// A player's skin and cape pictures from a [`PROPERTY`] value: the skin as 64x64 RGBA laid out for the atlas
++/// A player's skin and cape pictures from a [`PROPERTY`] value: the skin as 64x64 (HD: 128x128) RGBA laid out for the atlas
+ /// (64x32 skins get the 64x64 layout), whether it is slim, and the cape laid out as a cape slot.
+ pub struct Pictures {
+     pub skin: Option<Vec<u8>>,
+@@ -145,7 +155,7 @@ pub struct Pictures {
+ }
+ 
+ impl Pictures {
+-    /// Only what decodes as it should: a skin of 64x64 or 64x32, a cape no larger than 512x256. Anything else in
++    /// Only what decodes as it should: a skin of 64x64, 64x32 or 128x128, a cape no larger than 512x256. Anything else in
+     /// the value is ignored; nothing in it can make the client allocate more than those pictures need.
+     pub fn read(value: &str) -> Option<Self> {
+         if value.len() > MAX_PICTURES {
+@@ -162,8 +172,8 @@ impl Pictures {
+         };
+         let skin = picture("skin", MAX_SKIN_PNG)
+             .and_then(|(w, h, rgba)| crate::skins::process_legacy_skin(w, h, &rgba));
+-        // This release draws no capes on other players (no process_cape, no cape model): the picture is not read.
+-        let cape: Option<Vec<u8>> = None;
++        let cape = picture("cape", MAX_CAPE_PNG)
++            .and_then(|(w,h,rgba)| crate::skins::process_cape(w,h,&rgba));
+         if skin.is_none() && cape.is_none() {
+             return None;
+         }
+@@ -273,7 +283,14 @@ mod tests {
+         let pictures = Pictures::read(&p[0].value).unwrap();
+         assert!(pictures.slim);
+         assert_eq!(pictures.skin.unwrap().len(), 64 * 64 * 4);
+-        assert!(pictures.cape.is_none()); // this release has no capes
++        assert_eq!(pictures.cape.unwrap().len(), 64 * 64 * 4);
++    }
++
++    #[test]
++    fn hd_capes_take_an_hd_slot() {
++        let json = serde_json::json!({ "cape": base64_encode(&png(256, 128)) }).to_string();
++        let pictures = Pictures::read(&json).unwrap();
++        assert_eq!(pictures.cape.unwrap().len(), 128 * 128 * 4);
+     }
+ 
+     #[test]
+@@ -289,7 +306,10 @@ mod tests {
+     fn refuses_pictures_that_are_too_large_or_not_skins() {
+         let skin = |png: Vec<u8>| serde_json::json!({ "skin": base64_encode(&png) }).to_string();
+         assert!(Pictures::read(&skin(png(64, 64))).is_some());
+-        assert!(Pictures::read(&skin(png(128, 128))).is_none());
++        // HD (128x128) skins go through; 256x256 is no skin size.
++        let hd = Pictures::read(&skin(png(128, 128))).unwrap();
++        assert_eq!(hd.skin.unwrap().len(), 128 * 128 * 4);
++        assert!(Pictures::read(&skin(png(256, 256))).is_none());
+         assert!(Pictures::read(&skin(png(1024, 1024))).is_none());
+         assert!(Pictures::read(r#"{"skin":"not base64!"}"#).is_none());
+         assert!(Pictures::read("not json").is_none());
+diff --git a/crates/horizon-client/src/skins.rs b/crates/horizon-client/src/skins.rs
+index 0393e75d..c4cbe473 100644
+--- a/crates/horizon-client/src/skins.rs
++++ b/crates/horizon-client/src/skins.rs
+@@ -491,15 +491,70 @@ pub fn texture_hash(url: &str) -> Option<String> {
+ /// `SkinManager.TextureCache.registerTexture`: the texture id of a skin,
+ /// `skins/` and the SHA-1 of its hash's UTF-16 code units.
+ pub fn skin_location(hash: &str) -> String {
++    location("skins/", hash)
++}
++/// `registerTexture` in the cape cache: `capes/` and the same SHA-1.
++pub fn cape_location(hash: &str) -> String {
++    location("capes/", hash)
++}
++fn location(prefix: &str, hash: &str) -> String {
+     let units: Vec<u8> = hash.encode_utf16().flat_map(u16::to_le_bytes).collect();
+     let digest = sha1(&units);
+-    let mut out = String::from("skins/");
++    let mut out = String::from(prefix);
+     for b in digest {
+         out.push_str(&format!("{b:02x}"));
+     }
+     out
+ }
+ 
++/// `PlayerSkin.cape`: the cape texture of textures whose lookup gave a skin
++/// (every download ready), if they name one.
++pub fn cape(textures: &Textures) -> Option<String> {
++    textures
++        .cape
++        .as_deref()
++        .and_then(texture_hash)
++        .map(|hash| cape_location(&hash))
++}
++
++/// A cape in a 64x64 skin slot: the 64x32 picture (or the older 22x17,
++/// which has the same layout) in its top half. Vanilla draws a cape of any
++/// size; a larger one is scaled down to 64x32 here.
++pub fn process_cape(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
++    let (w, h) = (width as usize, height as usize);
++    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
++        return None;
++    }
++    let hd = crate::hud::HD_SKIN_SIZE as usize;
++    let (side, fit_w, fit_h) = if w <= 64 && h <= 32 { (64, w, h) } else { (hd, hd, hd / 2) };
++    let mut img = vec![0u8; side * side * 4];
++    for y in 0..fit_h {
++        for x in 0..fit_w {
++            let (sx, sy) = (x * w / fit_w, y * h / fit_h);
++            let (s, d) = ((sy * w + sx) * 4, (y * side + x) * 4);
++            img[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
++        }
++    }
++    Some(img)
++}
++
++/// The cape the launcher gives an offline name (`HORIZON_OFFLINE_CAPE`, a
++/// PNG's path; launcher/src/skins.rs), read once as `process_cape` lays it out.
++pub fn offline_cape() -> Option<&'static [u8]> {
++    static CAPE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
++    CAPE.get_or_init(|| {
++        let path = std::env::var_os("HORIZON_OFFLINE_CAPE").filter(|p| !p.is_empty())?;
++        let image = std::fs::read(&path)
++            .map_err(|e| e.to_string())
++            .and_then(|bytes| crate::hud::decode_bytes(&bytes).map_err(|e| e.to_string()))
++            .and_then(|(w, h, rgba)| process_cape(w, h, &rgba).ok_or("not an image".into()));
++        image
++            .inspect_err(|e| eprintln!("Horizon: no offline cape ({}): {e}", path.display()))
++            .ok()
++    })
++    .as_deref()
++}
++
+ /// Where a texture download stands.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Download {
+@@ -553,15 +608,37 @@ pub fn lookup(
+ /// `SkinTextureDownloader.processLegacySkin` on RGBA pixels: 64x32 skins
+ /// get the 64x64 layout, and the opaque parts lose their alpha. `None` for
+ /// any other size (the download fails).
++pub fn offline_skin() -> Option<&'static (Vec<u8>, bool)> {
++    static SKIN: std::sync::OnceLock<Option<(Vec<u8>, bool)>> = std::sync::OnceLock::new();
++    SKIN.get_or_init(|| {
++        let path = std::env::var_os("HORIZON_OFFLINE_SKIN").filter(|p| !p.is_empty())?;
++        let model = std::env::var("HORIZON_OFFLINE_SKIN_MODEL").unwrap_or_default();
++        read_offline_skin(std::path::Path::new(&path), &model)
++            .inspect_err(|e| eprintln!("Horizon: no offline skin ({}): {e}", path.display()))
++            .ok()
++    })
++    .as_ref()
++}
++fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bool), String> {
++    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
++    let (w, h, rgba) = crate::hud::decode_bytes(&bytes).map_err(|e| e.to_string())?;
++    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64, 64x32 or 128x128 skin")?;
++    Ok((skin, model == "slim"))
++}
++
++
+ pub fn process_legacy_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+-    if width != 64 || height != 32 && height != 64 {
++    let hd = width == crate::hud::HD_SKIN_SIZE && height == width;
++    if !hd && (width != 64 || height != 32 && height != 64) {
+         return None;
+     }
+     let legacy = height == 32;
+-    let mut img = vec![0u8; 64 * 64 * 4];
++    let side = width as i32;
++    let k = side / 64;
++    let mut img = vec![0u8; (side * side * 4) as usize];
+     let n = rgba.len().min(img.len());
+     img[..n].copy_from_slice(&rgba[..n]);
+-    let at = |x: i32, y: i32| ((y * 64 + x) * 4) as usize;
++    let at = |x: i32, y: i32| ((y * side + x) * 4) as usize;
+     if legacy {
+         let rects = [
+             (4, 16, 16, 32, 4, 4),
+@@ -594,7 +671,7 @@ pub fn process_legacy_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u
+             }
+         }
+     };
+-    no_alpha(&mut img, 0, 0, 32, 16);
++    no_alpha(&mut img, 0, 0, 32 * k, 16 * k);
+     if legacy {
+         // doNotchTransparencyHack: a fully opaque hat layer is cleared.
+         let opaque = (32..64).all(|x| (0..32).all(|y| img[at(x, y) + 3] >= 128));
+@@ -606,8 +683,8 @@ pub fn process_legacy_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u
+             }
+         }
+     }
+-    no_alpha(&mut img, 0, 16, 64, 32);
+-    no_alpha(&mut img, 16, 48, 48, 64);
++    no_alpha(&mut img, 0, 16 * k, 64 * k, 32 * k);
++    no_alpha(&mut img, 16 * k, 48 * k, 48 * k, 64 * k);
+     Some(img)
+ }
+ 
+@@ -650,9 +727,10 @@ impl Downloader {
+         while let Ok((key, image)) = self.done.try_recv() {
+             let state = match image {
+                 Some(rgba) => {
+-                    if key.0 == Kind::Skin {
+-                        let location = skin_location(&key.1);
+-                        self.queue(location, rgba);
++                    match key.0 {
++                        Kind::Skin => self.queue(skin_location(&key.1), rgba),
++                        Kind::Cape => self.queue(cape_location(&key.1), rgba),
++                        Kind::Elytra => {}
+                     }
+                     Download::Ready
+                 }
+@@ -685,7 +763,8 @@ impl Downloader {
+                 .and_then(|b| crate::hud::decode_bytes(&b).ok())
+                 .and_then(|(w, h, rgba)| match kind {
+                     Kind::Skin => process_legacy_skin(w, h, &rgba),
+-                    _ => Some(rgba),
++                    Kind::Cape => process_cape(w, h, &rgba),
++                    Kind::Elytra => Some(rgba),
+                 });
+             let _ = send.send((key, image));
+         });
+@@ -716,16 +795,21 @@ impl Downloader {
+         if self.queued.contains(location) {
+             return true;
+         }
+-        let Some(digest) = location.strip_prefix("skins/") else {
+-            return false;
+-        };
++        let (digest, process): (_, fn(u32, u32, &[u8]) -> Option<Vec<u8>>) =
++            if let Some(digest) = location.strip_prefix("skins/") {
++                (digest, process_legacy_skin)
++            } else if let Some(digest) = location.strip_prefix("capes/") {
++                (digest, process_cape)
++            } else {
++                return false;
++            };
+         let image = self.images.get(location).cloned().or_else(|| {
+             let file = self
+                 .root
+                 .join(if digest.len() > 2 { &digest[..2] } else { "xx" })
+                 .join(digest);
+             let (w, h, rgba) = crate::hud::decode_bytes(&std::fs::read(&file).ok()?).ok()?;
+-            process_legacy_skin(w, h, &rgba)
++            process(w, h, &rgba)
+         });
+         let Some(image) = image else {
+             return false;
+@@ -961,6 +1045,32 @@ mod tests {
+         assert_eq!(d.take_ready(), vec![("skins/def".to_owned(), vec![4])]);
+     }
+ 
++    /// A cape fills the top half of a 64x64 slot; a larger one is scaled to 64x32.
++    #[test]
++    fn capes_fill_the_top_half_of_a_slot() {
++        let at = |x: usize, y: usize| (y * 64 + x) * 4;
++        let legacy = super::process_cape(22, 17, &[7; 22 * 17 * 4]).unwrap();
++        assert_eq!(legacy.len(), 64 * 64 * 4);
++        assert_eq!(legacy[at(21, 16)], 7);
++        assert_eq!(legacy[at(22, 16)], 0);
++        let mut hd = vec![0u8; 128 * 64 * 4];
++        hd[(62 * 128 + 126) * 4] = 9;
++        let hd = super::process_cape(128, 64, &hd).unwrap();
++        assert_eq!(hd.len(), 128 * 128 * 4);
++        assert_eq!(hd[(62 * 128 + 126) * 4], 9);
++        assert_eq!(hd[64 * 128 * 4], 0);
++        assert!(super::process_cape(64, 32, &[0; 4]).is_none());
++        let textures = super::Textures {
++            cape: Some("http://textures.minecraft.net/texture/abc".into()),
++            ..Default::default()
++        };
++        let cape = super::cape(&textures).unwrap();
++        assert_eq!(
++            cape["capes/".len()..],
++            super::skin_location("abc")["skins/".len()..]
++        );
++    }
++
+     #[test]
+     fn profile_components_supply_unsigned_head_skins() {
+         let value = "eyJ0ZXh0dXJlcyI6IHsiU0tJTiI6IHsidXJsIjogImh0dHBzOi8vdGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlL2FiYzEyMyJ9fX0=";
