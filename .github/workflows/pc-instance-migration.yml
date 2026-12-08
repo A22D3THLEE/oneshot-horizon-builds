@@ -1,0 +1,38 @@
+name: Build PC instance migration helper
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the official launcher and the manifest fix
+        run: |
+          set -euo pipefail
+          git init -q upstream
+          git -C upstream config core.autocrlf false
+          git -C upstream fetch --depth 1 https://gitlab.com/horizon-rust/horizon.git 7954f21558d9b9a0b782af03c28726cc96d43bad
+          git -C upstream checkout --quiet FETCH_HEAD
+          git -C upstream apply ../tools/instance-migration/pack-folders.patch
+          mkdir -p upstream/launcher/src/bin
+          cp tools/instance-migration/main.rs upstream/launcher/src/bin/oneshot-instance-migration.rs
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream/launcher
+      - name: Build migration helper
+        run: cargo build --manifest-path upstream/launcher/Cargo.toml --release --locked --bin oneshot-instance-migration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-instance-migration
+          path: upstream/launcher/target/release/oneshot-instance-migration.exe
+          if-no-files-found: error
