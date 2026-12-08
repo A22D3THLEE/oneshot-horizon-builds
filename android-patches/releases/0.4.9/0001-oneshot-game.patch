@@ -1786,7 +1786,7 @@ index 8f9dd3e03edb14bf9c9c6b4c1b8cbf5829c7aafd..81c0f99614431d732a7ce185bce0407d
  /// One prebuilt mod found at start.
  pub(super) struct Prebuilt {
 diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
-index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21f44f2025 100644
+index 487d029069d6148eae8a192f46a9b4a0d29e99d8..2cc0b9e269ddb51b7d34a3001a87b13cc75255b2 100644
 --- a/crates/horizon-client/src/game/remote.rs
 +++ b/crates/horizon-client/src/game/remote.rs
 @@ -719,6 +719,10 @@ pub(super) struct Remote {
@@ -1918,7 +1918,19 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
              server_links: Vec::new(),
              debug_query: Default::default(),
              transfer: None,
-@@ -3468,11 +3548,32 @@ impl Game<'_> {
+@@ -1532,6 +1612,11 @@ impl Game<'_> {
+             chunk_center: (0, 0),
+             backlog: VecDeque::new(),
+             backlog_since: None,
++            batch_nanos: None,
++            chunk_pace: ChunkPace::new(),
++            decode_pace: ChunkPace::new(),
++            oneshot_skins: HashMap::new(),
++            oneshot_pictures: HashMap::new(),
+             server_links: Vec::new(),
+             debug_query: Default::default(),
+             transfer: None,
+@@ -3468,11 +3553,32 @@ impl Game<'_> {
              C::ForgetLevelChunk(p) => {
                  self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect());
              }
@@ -1956,7 +1968,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
              }
              C::BlockUpdate(p) => self.server_block(p.pos, p.state),
              C::AddTransientBlock(p) => self.add_transient_block(p.pos, p.state),
-@@ -5111,6 +5212,13 @@ impl Game<'_> {
+@@ -5111,6 +5217,13 @@ impl Game<'_> {
                                          skins::unpack(&t.value, signature, skins::texture_uris());
                                      r.skin_textures.entry(e.uuid).or_insert(textures);
                                  }
@@ -1970,7 +1982,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
                              }
                          }
                      }
-@@ -5156,6 +5264,7 @@ impl Game<'_> {
+@@ -5156,6 +5269,7 @@ impl Game<'_> {
                          r.chat_sessions.remove(&u);
                          r.chat_validators.remove(&u);
                          r.skin_textures.remove(&u);
@@ -1978,7 +1990,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
                          r.listed.remove(&u);
                          r.attachments.remove(&Holder::Player(u));
                      }
-@@ -5596,11 +5705,15 @@ impl Game<'_> {
+@@ -5596,11 +5710,15 @@ impl Game<'_> {
              .cloned()
              .unwrap_or_else(|| kind.model.clone());
          let image = self.skin_downloads.borrow().image(skin)?.to_vec();
@@ -1996,7 +2008,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
          )?);
          self.skin_3d.borrow_mut().insert(key, model.clone());
          Some(model)
-@@ -5665,6 +5778,69 @@ impl Game<'_> {
+@@ -5665,6 +5783,69 @@ impl Game<'_> {
                  resolved.push((uuid, skin));
              }
          }
@@ -2066,7 +2078,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
          // An offline name's skin from the launcher, where neither the server
          // nor an account gives the local player one.
          if !resolved.iter().any(|(u, _)| *u == local)
-@@ -5838,7 +6014,11 @@ impl Game<'_> {
+@@ -5838,7 +6019,11 @@ impl Game<'_> {
          self.skin_downloads
              .borrow_mut()
              .remember_image(&location, &rgba);
@@ -2079,7 +2091,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
              return;
          };
          if let Some(old) = evicted {
-@@ -5848,7 +6028,7 @@ impl Game<'_> {
+@@ -5848,7 +6033,7 @@ impl Game<'_> {
              .gui
              .atlas
              .sprites
@@ -2088,7 +2100,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
              .copied()
          else {
              return;
-@@ -5857,11 +6037,11 @@ impl Game<'_> {
+@@ -5857,11 +6042,11 @@ impl Game<'_> {
          self.map_patches.push(horizon_client::font::Patch {
              x: (rect.u0 * w).round() as u32,
              y: (rect.v0 * h).round() as u32,
@@ -2103,7 +2115,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
          if location.starts_with("capes/") {
              rect.v1 = (rect.v0 + rect.v1) / 2.0;
          }
-@@ -8015,6 +8195,14 @@ impl Game<'_> {
+@@ -8015,6 +8200,14 @@ impl Game<'_> {
          if self.hands_busy() {
              return;
          }
@@ -2118,7 +2130,7 @@ index 487d029069d6148eae8a192f46a9b4a0d29e99d8..bbadb517a8b59f598265126fa8c23d21
          // InputEvent.InteractionKeyMappingTriggered for the main hand: a cancel
          // ends the whole click, the off hand gets no turn.
          if let Some(swing) = self.native_interaction(1, Hand::Main) {
-@@ -8849,6 +9037,10 @@ impl Game<'_> {
+@@ -8849,6 +9042,10 @@ impl Game<'_> {
          if self.native_input.claimant(&held.item).is_some() {
              return false;
          }
@@ -2194,7 +2206,7 @@ index dd06dcd33a9d9267f5fc017ef71c150ab4992bd0..5a75138f493e048a99a331ae296764c8
                      Next::Ready(decoded) => break decoded,
                      Next::Decoding => std::thread::yield_now(),
 diff --git a/crates/horizon-client/src/game/remote_poll.rs b/crates/horizon-client/src/game/remote_poll.rs
-index 07a7f05be3a4685b960fae164fdee662d89e4352..0f494e60816d62b13022cd37d522d7a0b63df31e 100644
+index 07a7f05be3a4685b960fae164fdee662d89e4352..813c74e58574f3ff7d662e1bd823bce3f0887287 100644
 --- a/crates/horizon-client/src/game/remote_poll.rs
 +++ b/crates/horizon-client/src/game/remote_poll.rs
 @@ -86,7 +86,7 @@ impl Game<'_> {
@@ -2226,14 +2238,16 @@ index 07a7f05be3a4685b960fae164fdee662d89e4352..0f494e60816d62b13022cd37d522d7a0
                      continue;
                  }
              };
-@@ -274,7 +279,9 @@ impl Game<'_> {
+@@ -274,7 +279,11 @@ impl Game<'_> {
                      packet => self.handle_packet(packet)?,
                  },
              }
 -            chunks += started.map_or(Duration::ZERO, |t| t.elapsed());
 +            let spent = started.map_or(Duration::ZERO, |t| t.elapsed());
-+                    if let Some((insert, _)) = self.remote.as_mut().and_then(|r| r.batch_nanos.as_mut()) { *insert += spent; }
-+                    chunks += spent;
++            if let Some((insert, _)) = self.remote.as_mut().and_then(|r| r.batch_nanos.as_mut()) {
++                *insert += spent;
++            }
++            chunks += spent;
              if self.remote.is_none() {
                  break;
              }
@@ -8119,3 +8133,32 @@ index 693a4d6ea389af63c0c251a980af43251a19f6fa..ca3cbc7e3518c43094e459c100a317de
          // SAFETY: a session this module created, never closed.
          unsafe { (s.report)(s.session as *mut libc::c_void, ns) };
      }
+diff --git a/crates/horizon-world/src/datafix/tables.rs b/crates/horizon-world/src/datafix/tables.rs
+index 6ae90a5f75a79b1af9fc61b98b2b75d97b4c041c..d76fe7a056ccc5978b153388f0048fc17efa4941 100644
+--- a/crates/horizon-world/src/datafix/tables.rs
++++ b/crates/horizon-world/src/datafix/tables.rs
+@@ -135,7 +135,7 @@ fn path() -> PathBuf {
+ 
+ /// Whether the prepared tables are there (tests skip without them).
+ pub fn available() -> bool {
+-    path().is_file()
++    cfg!(target_os = "android") || path().is_file()
+ }
+ 
+ fn text(s: String) -> &'static str {
+@@ -161,6 +161,15 @@ fn int_names(v: Vec<(i32, String)>) -> IntNames {
+ }
+ 
+ fn load(path: &Path) -> std::io::Result<Tables> {
++    #[cfg(target_os = "android")]
++    let r: Raw = if !path.try_exists()? {
++        // An existing 26.3 preparation already has the game resources. Only the ID
++        // conversion table for pre-1.13 worlds was added in preparation format 4.
++        crate::json_file::parse(path, include_bytes!(env!("ONESHOT_DATAFIX_PATH")))?
++    } else {
++        crate::json_file::read(path)?
++    };
++    #[cfg(not(target_os = "android"))]
+     let r: Raw = crate::json_file::read(path)?;
+     Ok(Tables {
+         item_flattening: pairs(r.item_flattening),

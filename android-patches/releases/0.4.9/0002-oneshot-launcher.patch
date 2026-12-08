@@ -167,10 +167,10 @@ index a2599486d0679e458fce75c72ea17f598be49dec..2f31a9b4fbf9899d71c999033313409f
      </application>
  </manifest>
 diff --git a/packaging/android/build_apk.sh b/packaging/android/build_apk.sh
-index 7e02e829d64314585c2ae11ce3c6df54381a96c9..2b0d03bbb88f8c2bdc06048e6e6be46094f096aa 100644
+index 7e02e829d64314585c2ae11ce3c6df54381a96c9..b299c990dcb8cc7a9d948e527ffc7052d1041649 100644
 --- a/packaging/android/build_apk.sh
 +++ b/packaging/android/build_apk.sh
-@@ -1,58 +1,58 @@
+@@ -1,58 +1,68 @@
 -#!/usr/bin/env bash
 -# Builds target/android/horizon.apk (arm64-v8a, armeabi-v7a and x86_64 for Chromebooks; HORIZON_ABIS picks). Signed with $HORIZON_KEYSTORE if set, else the debug key. See ANDROID.md.
 -set -euo pipefail
@@ -243,6 +243,16 @@ index 7e02e829d64314585c2ae11ce3c6df54381a96c9..2b0d03bbb88f8c2bdc06048e6e6be460
 +# reports (horizon-core release.rs) instead of the crate's version.
 +export HORIZON_VERSION="${HORIZON_VERSION:-$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' packaging/android/AndroidManifest.xml)}"
 +OUT=target/android
++# The engine uses this conversion table when a phone still has its 26.3 resources
++# from OneShot 1064. Keep the table available offline on the very first updated launch.
++mkdir -p "$OUT"
++export ONESHOT_DATAFIX_PATH="$PWD/$OUT/datafix-tables.json"
++datafix_sha=de62f89535e377d17ff1e8cdab0c31f0a974dfcf35dc0a9770a0ae24a14ee9b6
++if ! echo "$datafix_sha  $ONESHOT_DATAFIX_PATH" | sha256sum --check --status; then
++  curl -fsSL --retry 3 https://github.com/A22D3THLEE/oneshot-horizon-data/releases/download/derived-9a517d2e53e4/datafix-tables.json -o "$ONESHOT_DATAFIX_PATH.tmp"
++  echo "$datafix_sha  $ONESHOT_DATAFIX_PATH.tmp" | sha256sum --check --status
++  mv "$ONESHOT_DATAFIX_PATH.tmp" "$ONESHOT_DATAFIX_PATH"
++fi
 +rm -rf "$OUT/stage" && mkdir -p "$OUT/stage/lib"
 +# 32-bit ARM too, for the phones that run a 32-bit Android (Redmi 9A and the like); x86_64 for Chromebooks.
 +ABIS="${HORIZON_ABIS:-arm64-v8a armeabi-v7a x86_64}"
@@ -2962,7 +2972,7 @@ index 0000000000000000000000000000000000000000..0ef31c4876ebe3566e80c98b956c2ffc
 +    }
 +}
 diff --git a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
-index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bacc1b15b30 100644
+index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab198295f77f29f 100644
 --- a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
 +++ b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
 @@ -44,14 +44,37 @@ public class HorizonActivity extends NativeActivity {
@@ -3160,7 +3170,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bac
          runOnUiThread(new Runnable() {
              public void run() {
                  finish();
-@@ -246,19 +391,52 @@ public class HorizonActivity extends NativeActivity {
+@@ -246,19 +391,51 @@ public class HorizonActivity extends NativeActivity {
          }, "horizon-quit").start();
      }
  
@@ -3201,7 +3211,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bac
              new java.io.File(getFilesDir(), "launch.pending").delete();
              new java.io.File(getFilesDir(), "vulkan-driver.pending").delete();
              CrashInfo.clean(getApplicationContext());
-             System.exit(0);
+-            System.exit(0);
          }
 +        super.onStop();
 +    }
@@ -3215,7 +3225,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bac
      }
  
      /**
-@@ -289,7 +467,7 @@ public class HorizonActivity extends NativeActivity {
+@@ -289,7 +466,7 @@ public class HorizonActivity extends NativeActivity {
                      } catch (Exception ignored) {
                      }
                  }
@@ -3224,7 +3234,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bac
                  launcher.putExtra("page", "settings");
                  startActivity(launcher);
              }
-@@ -318,6 +496,40 @@ public class HorizonActivity extends NativeActivity {
+@@ -318,6 +495,40 @@ public class HorizonActivity extends NativeActivity {
          runOnUiThread(new Toggle(this, show));
      }
  
@@ -3265,7 +3275,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..9df5d059cec9067253ea126a83b71bac
      static class Toggle implements Runnable {
          private final HorizonActivity a;
          private final boolean show;
-@@ -336,7 +548,7 @@ public class HorizonActivity extends NativeActivity {
+@@ -336,7 +547,7 @@ public class HorizonActivity extends NativeActivity {
                      sink.setFocusableInTouchMode(true);
                      sink.requestFocus();
                      imm.restartInput(sink);

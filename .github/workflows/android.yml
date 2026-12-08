@@ -17,7 +17,7 @@ on:
         required: false
         default: ''
       patches:
-        description: Apply Oneshot's patches/*.patch (a patch that does not fit is left out and listed)
+        description: Apply the OneShot changes for the selected Android port
         type: boolean
         default: false
       profile:
@@ -116,11 +116,20 @@ jobs:
           # The first run downloads horizon-derived.zip (what only Java can make from the game) from the release
           # oneshot-horizon-data publishes for this port commit. Without one the setup screen asks for the file.
           sha=$(git -C src rev-parse HEAD)
-          url="https://github.com/$DATA/releases/download/derived-${sha:0:12}/horizon-derived.zip"
+          data_ref=${sha:0:12}
+          if [[ "$sha" == 9a517d2e53e46744a510f1791373489e79f69f47 && "${{ inputs.patches }}" == true ]]; then
+            # Same 26.3 client/server JARs and base exporters as 1064. The only new
+            # table is supplied separately by this port's packaging script.
+            data_ref=ca93b0b765d3
+          fi
+          url="https://github.com/$DATA/releases/download/derived-$data_ref/horizon-derived.zip"
           if curl -fsSL -r 0-0 -o /dev/null "$url"; then
             echo "HORIZON_DERIVED_URL=$url" >> "$GITHUB_ENV"
             echo "data pack: $url" | tee -a "$GITHUB_STEP_SUMMARY"
           else
+            if [[ "$sha" == 9a517d2e53e46744a510f1791373489e79f69f47 && "${{ inputs.patches }}" == true ]]; then
+              echo "::error::The 26.3 data pack is unavailable"; exit 1
+            fi
             echo "::warning::no data pack for ${sha:0:12} in $DATA (run its workflow first): this APK will ask for horizon-derived.zip"
             echo "data pack: none for ${sha:0:12}" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -183,6 +192,7 @@ jobs:
           cd src
           export JAVAC="$JAVA_HOME/bin/javac"
           export HORIZON_ABIS="arm64-v8a armeabi-v7a"
+          sed -i 's/\r$//' packaging/android/build_apk.sh
           bash ./packaging/android/build_apk.sh
           cd target/android
           sha256sum horizon.apk | tee horizon.apk.sha256
@@ -210,6 +220,9 @@ jobs:
           set -euo pipefail
           if [[ -z "${SIGNED:-}" ]]; then
             echo "::error::publish needs the signing secrets: an APK with a throwaway key updates nobody"; exit 1
+          fi
+          if [[ "$PATCHES" != true ]]; then
+            echo "::error::Public OneShot releases require the OneShot patches"; exit 1
           fi
           tag="android-$VERSION_CODE"
           sha=$(cut -d' ' -f1 src/target/android/horizon.apk.sha256)
