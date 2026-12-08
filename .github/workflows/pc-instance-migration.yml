@@ -31,8 +31,10 @@ jobs:
           workspaces: upstream/launcher
       - name: Build migration helper
         run: cargo build --manifest-path upstream/launcher/Cargo.toml --release --locked --bin oneshot-instance-migration
+      - name: Package the launcher resource and source notices
+        run: python tools/instance-migration/package.py upstream/launcher/target/release/oneshot-instance-migration.exe upstream instance-migration.zip
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-instance-migration
-          path: upstream/launcher/target/release/oneshot-instance-migration.exe
+          path: instance-migration.zip
           if-no-files-found: error
