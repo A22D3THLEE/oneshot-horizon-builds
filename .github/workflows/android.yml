@@ -38,8 +38,8 @@ env:
   PORT: Rayan-XOO/horizon
   # Data packs (horizon-derived.zip) per port commit: a repository of their own, apart from the builds.
   DATA: A22D3THLEE/oneshot-horizon-data
-  # android-port 0.4.5: upstream horizon-rust/horizon 9319ad4 (2026-11-07) plus the Android layer.
-  PORT_PINNED: ca93b0b765d3d2749a7b467051c31c43fcce2cf4
+  # Rayan-XOO release/0.4.9, a separate source tree from android-port.
+  PORT_PINNED: 9a517d2e53e46744a510f1791373489e79f69f47
 
 jobs:
   apk:
@@ -72,8 +72,15 @@ jobs:
       - name: Oneshot's patches
         if: inputs.patches
         run: |
-          set -uo pipefail
+          set -euo pipefail
           cd src
+          if [[ "$(git rev-parse HEAD)" == 9a517d2e53e46744a510f1791373489e79f69f47 ]]; then
+            for p in ../oneshot/android-patches/releases/0.4.9/*.patch; do
+              git apply --whitespace=nowarn "$p"
+              echo "Applied $(basename "$p")" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+            exit 0
+          fi
           git config user.email ci@example.invalid; git config user.name ci
           applied=""; skipped=""
           # Patches of patches/ (each may have its own copy in android-patches/, for another shape of the port's
@@ -128,7 +135,7 @@ jobs:
       - name: Rust and cargo-ndk
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
           # armv7 too: a 32-bit Android phone (many cheap and Android Go ones) installs the APK only with it.
           rustup target add aarch64-linux-android armv7-linux-androideabi
@@ -175,7 +182,8 @@ jobs:
           set -euo pipefail
           cd src
           export JAVAC="$JAVA_HOME/bin/javac"
-          ./packaging/android/build_apk.sh
+          export HORIZON_ABIS="arm64-v8a armeabi-v7a"
+          bash ./packaging/android/build_apk.sh
           cd target/android
           sha256sum horizon.apk | tee horizon.apk.sha256
           {
