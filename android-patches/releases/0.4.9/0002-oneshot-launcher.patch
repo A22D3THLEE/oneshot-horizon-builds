@@ -2972,10 +2972,10 @@ index 0000000000000000000000000000000000000000..0ef31c4876ebe3566e80c98b956c2ffc
 +    }
 +}
 diff --git a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
-index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab198295f77f29f 100644
+index 4efbef551bba6f002380e74ae16cc80930df4a76..2aa91697fad5f40bfcebd8b80285260dbf7163d8 100644
 --- a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
 +++ b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
-@@ -44,14 +44,37 @@ public class HorizonActivity extends NativeActivity {
+@@ -44,14 +44,38 @@ public class HorizonActivity extends NativeActivity {
  
      private TextSink sink;
      private volatile boolean quitting;
@@ -2992,6 +2992,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
      protected void onCreate(Bundle state) {
 +        // Before super.onCreate: that starts the game's thread, which reads device.txt.
 +        writeDevice(this);
++        PlayStats.reserveGame(this);
          super.onCreate(state);
          // The game is its own process (":game"): the launcher survives a crash and shows it.
          CrashInfo.install(getApplicationContext());
@@ -3013,7 +3014,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
          sink = new TextSink(this);
          sink.setFocusable(false);
          sink.setFocusableInTouchMode(false);
-@@ -59,6 +82,69 @@ public class HorizonActivity extends NativeActivity {
+@@ -59,6 +83,69 @@ public class HorizonActivity extends NativeActivity {
          renewAccount();
          hideSystemBars();
          watchKeyboard();
@@ -3083,7 +3084,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
      }
  
      /** Tells the game how tall the soft keyboard is, so the chat can sit above it. */
-@@ -167,6 +253,9 @@ public class HorizonActivity extends NativeActivity {
+@@ -167,6 +254,9 @@ public class HorizonActivity extends NativeActivity {
      @Override
      protected void onResume() {
          super.onResume();
@@ -3093,7 +3094,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
          // The setting may have just changed on the profile screen.
          applyCutout(this);
          renewAccount();
-@@ -212,12 +301,67 @@ public class HorizonActivity extends NativeActivity {
+@@ -212,12 +302,67 @@ public class HorizonActivity extends NativeActivity {
  
      /** Called from the game thread: the launcher's profile page (name, skin, account). */
      public void openProfile() {
@@ -3162,7 +3163,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
      /**
       * Called from the game thread once the native loop has exited (Quit Game, or the game could
       * not go on). NativeActivity can't run the game twice in one process, so the task is removed
-@@ -230,6 +374,7 @@ public class HorizonActivity extends NativeActivity {
+@@ -230,6 +375,7 @@ public class HorizonActivity extends NativeActivity {
          // A crash report (crash-last.txt) stays for the launcher; a clean exit leaves nothing.
          CrashInfo.clean(getApplicationContext());
          // Only this activity ends: the launcher is underneath in the task and comes back.
@@ -3170,7 +3171,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
          runOnUiThread(new Runnable() {
              public void run() {
                  finish();
-@@ -246,19 +391,51 @@ public class HorizonActivity extends NativeActivity {
+@@ -246,19 +392,51 @@ public class HorizonActivity extends NativeActivity {
          }, "horizon-quit").start();
      }
  
@@ -3225,7 +3226,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
      }
  
      /**
-@@ -289,7 +466,7 @@ public class HorizonActivity extends NativeActivity {
+@@ -289,7 +467,7 @@ public class HorizonActivity extends NativeActivity {
                      } catch (Exception ignored) {
                      }
                  }
@@ -3234,7 +3235,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
                  launcher.putExtra("page", "settings");
                  startActivity(launcher);
              }
-@@ -318,6 +495,40 @@ public class HorizonActivity extends NativeActivity {
+@@ -318,6 +496,40 @@ public class HorizonActivity extends NativeActivity {
          runOnUiThread(new Toggle(this, show));
      }
  
@@ -3275,7 +3276,7 @@ index 4efbef551bba6f002380e74ae16cc80930df4a76..b6c818ea0697175f667aa3546ab19829
      static class Toggle implements Runnable {
          private final HorizonActivity a;
          private final boolean show;
-@@ -336,7 +547,7 @@ public class HorizonActivity extends NativeActivity {
+@@ -336,7 +548,7 @@ public class HorizonActivity extends NativeActivity {
                      sink.setFocusableInTouchMode(true);
                      sink.requestFocus();
                      imm.restartInput(sink);
@@ -4272,15 +4273,19 @@ index 0000000000000000000000000000000000000000..98c50b4d1bf29208d36a32e871015c9f
 +}
 diff --git a/packaging/android/java/dev/horizonlab/horizon/PlayStats.java b/packaging/android/java/dev/horizonlab/horizon/PlayStats.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb620006a64b50
+index 0000000000000000000000000000000000000000..5b87825f3d0c7512de839749032d3685d7527fbf
 --- /dev/null
 +++ b/packaging/android/java/dev/horizonlab/horizon/PlayStats.java
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,214 @@
 +package dev.horizonlab.horizon;
 +
 +import android.content.Context;
 +import java.io.File;
++import java.io.IOException;
++import java.nio.channels.FileChannel;
++import java.nio.channels.FileLock;
 +import java.nio.charset.StandardCharsets;
++import java.nio.file.StandardOpenOption;
 +import java.nio.file.Files;
 +import java.text.SimpleDateFormat;
 +import java.util.Calendar;
@@ -4301,6 +4306,39 @@ index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb6200
 +final class PlayStats {
 +    /** A game screen runs in this process (the launcher was opened from the game). */
 +    static volatile boolean alive;
++
++    // Android runs the native game in :game. A private file lock vanishes with
++    // that process even on a crash, unlike a marker file or a static boolean.
++    private static FileLock gameLock;
++
++    private static FileChannel sessionLock(Context c) throws IOException {
++        return FileChannel.open(new File(c.getFilesDir(), "game-session.lock").toPath(),
++                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
++    }
++
++    static synchronized void reserveGame(Context c) {
++        if (gameLock != null) return;
++        try {
++            FileChannel channel = sessionLock(c);
++            try {
++                gameLock = channel.lock();
++            } catch (IOException | RuntimeException e) {
++                channel.close();
++                throw e;
++            }
++        } catch (IOException e) {
++            android.util.Log.w("OneShot", "Cannot reserve the play session", e);
++        }
++    }
++
++    static synchronized boolean gameRunning(Context c) {
++        if (alive || gameLock != null) return true;
++        try (FileChannel channel = sessionLock(c); FileLock probe = channel.tryLock()) {
++            return probe == null;
++        } catch (IOException | java.nio.channels.OverlappingFileLockException e) {
++            return true;
++        }
++    }
 +
 +    private PlayStats() {}
 +
@@ -4353,7 +4391,7 @@ index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb6200
 +
 +    /** The game screen opened: a new session (a left-over one is folded first). */
 +    static synchronized void begin(Context c, boolean friends) {
-+        fold(c);
++        foldFinished(c);
 +        long now = System.currentTimeMillis();
 +        Map<String, String> s = new LinkedHashMap<>();
 +        s.put("start", "" + now);
@@ -4387,10 +4425,7 @@ index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb6200
 +        Map<String, String> s = read(f);
 +        s.put("clean", "1");
 +        write(f, s);
-+        boolean was = alive;
-+        alive = false;
-+        fold(c);
-+        alive = was;
++        foldFinished(c);
 +    }
 +
 +    /**
@@ -4399,7 +4434,15 @@ index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb6200
 +     * no crash).
 +     */
 +    static synchronized boolean fold(Context c) {
-+        if (alive) return false;
++        if (alive || gameLock != null) return false;
++        try (FileChannel channel = sessionLock(c); FileLock probe = channel.tryLock()) {
++            return probe != null && foldFinished(c);
++        } catch (IOException | java.nio.channels.OverlappingFileLockException e) {
++            return false;
++        }
++    }
++
++    private static boolean foldFinished(Context c) {
 +        File f = session(c);
 +        if (!f.isFile()) return false;
 +        Map<String, String> s = read(f);
@@ -4449,7 +4492,7 @@ index 0000000000000000000000000000000000000000..dced94eb0b741bda84f50a9a73fb6200
 +    }
 +}
 diff --git a/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java b/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
-index 1603f6360d807fd9e9d9dcc3c1be39f398affa71..2c0a3c2f5b6a2296288a83243066b214ac563b0c 100644
+index 1603f6360d807fd9e9d9dcc3c1be39f398affa71..53a6e663f8314e3a08dd39b51e8cc50d773188f3 100644
 --- a/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
 +++ b/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
 @@ -1,10 +1,12 @@
@@ -5372,7 +5415,7 @@ index 1603f6360d807fd9e9d9dcc3c1be39f398affa71..2c0a3c2f5b6a2296288a83243066b214
 +        if (c.isEmpty()) return;
 +        setJoin(c);
 +        show(FRIENDS);
-+        say(PlayStats.alive
++        say(PlayStats.gameRunning(this)
 +                ? Ui.t("Код друга вставлен. Сначала выйдите из игры (меню → Выйти из игры), затем нажмите ИГРАТЬ.",
 +                        "The friend's code is in. Quit the game first (menu → Quit Game), then press PLAY.")
 +                : Ui.t("Код друга вставлен — нажмите ИГРАТЬ.", "The friend's code is in: press PLAY."), Ui.GREEN);
@@ -8181,7 +8224,7 @@ index 0000000000000000000000000000000000000000..182223b8598ab51225142466a3e0a1a3
 +}
 diff --git a/packaging/android/java/dev/horizonlab/horizon/WorldsPage.java b/packaging/android/java/dev/horizonlab/horizon/WorldsPage.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce49d4f6ab54342e467ca6f795082542fbe10f4a
+index 0000000000000000000000000000000000000000..0772383a3f638f513ea7aeb1b390e4aef8fc934c
 --- /dev/null
 +++ b/packaging/android/java/dev/horizonlab/horizon/WorldsPage.java
 @@ -0,0 +1,753 @@
@@ -8402,7 +8445,7 @@ index 0000000000000000000000000000000000000000..ce49d4f6ab54342e467ca6f795082542
 +    }
 +
 +    private void backup() {
-+        if (PlayStats.alive) {
++        if (PlayStats.gameRunning(a)) {
 +            a.say(Ui.t("Сначала выйдите из мира в игре: открытый мир ещё пишется на диск.",
 +                    "Leave the world in the game first: an open world is still being written."), Ui.WARN);
 +            return;
@@ -8443,7 +8486,7 @@ index 0000000000000000000000000000000000000000..ce49d4f6ab54342e467ca6f795082542
 +    }
 +
 +    private void confirmRestore() {
-+        if (PlayStats.alive) {
++        if (PlayStats.gameRunning(a)) {
 +            a.say(Ui.t("Сначала выйдите из игры (Выйти из игры в меню).", "Quit the game first (Quit Game in the menu)."), Ui.WARN);
 +            return;
 +        }
