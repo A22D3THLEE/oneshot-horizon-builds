@@ -25,6 +25,7 @@ concurrency:
   cancel-in-progress: false
 env:
   UPSTREAM: https://gitlab.com/horizon-rust/horizon.git
+  UPSTREAM_GITHUB: https://github.com/horizon-rust/horizon.git
 
 jobs:
   plan:
@@ -46,16 +47,34 @@ jobs:
           # The set of patches: a release built with another set is built again.
           export PATCHES=$(cat patches/*.patch patches/windows-gitlab/*.patch patches/stable/*.patch tools/upstream_archive.py .github/workflows/build.yml | sha256sum | cut -c1-16)
           echo "patches=$PATCHES" >> "$GITHUB_OUTPUT"
-          curl --fail --silent --show-error --retry 3 https://dl.playhorizon.dev/releases.json -o upstream.json
+          if ! gh api 'repos/horizon-rust/horizon/releases?per_page=100' --paginate --slurp | jq -e 'if all(.[]; type == "array") then add // [] else error("invalid GitHub releases") end' > github.json; then
+            echo "::warning::Could not read the upstream GitHub releases"
+            echo '[]' > github.json
+          fi
+          if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 https://dl.playhorizon.dev/releases.json -o mirror.json ||
+             ! jq -e 'type == "array"' mirror.json >/dev/null; then
+            echo "::warning::Could not read the upstream release mirror"
+            echo '[]' > mirror.json
+          fi
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp | jq 'add // []' > ours.json
           python3 - <<'PY'
           import json, os, re, subprocess
-          upstream = json.load(open('upstream.json'))
           built = {r.get('body', '') for r in json.load(open('ours.json'))}
           want = os.environ.get('WANT', '').strip()
           def windows(r):
               return any(a['name'] == 'horizon-windows-x64.zip' for a in r.get('assets', []))
-          rel = [r for r in upstream if not r.get('draft') and windows(r)]
+          # A reachable feed can contain only launcher releases. Combine both feeds by
+          # tag so a missing release on one host is still discoverable on the other.
+          by_tag = {}
+          for source in ('github', 'mirror'):
+              with open(source + '.json', encoding='utf-8') as f:
+                  games = [r for r in json.load(f) if not r.get('draft') and windows(r)]
+              print(f'{source}: {len(games)} Windows game releases')
+              for r in games:
+                  tag = r['tag_name']
+                  if tag not in by_tag or r['published_at'] > by_tag[tag]['published_at']:
+                      by_tag[tag] = dict(r, source=source)
+          rel = list(by_tag.values())
           def source_commit(r):
               # "Source: commit <sha>" in the notes is the commit the release was built from; the rolling `nightly`
               # release is rebuilt in place, so its target_commitish can be stale.
@@ -66,9 +85,15 @@ jobs:
               if re.fullmatch(r'[0-9a-f]{40}', c or ''):
                   return c
               ref = 'refs/tags/' + r['tag_name']
-              rows = subprocess.check_output(['git', 'ls-remote', '--exit-code', os.environ['UPSTREAM'], ref, ref+'^{}'], text=True)
-              refs = dict(line.split()[::-1] for line in rows.splitlines())
-              return refs.get(ref+'^{}', refs[ref])
+              origins = [os.environ['UPSTREAM_GITHUB'], os.environ['UPSTREAM']]
+              if r['source'] == 'mirror':
+                  origins.reverse()
+              for origin in origins:
+                  proc = subprocess.run(['git', 'ls-remote', '--exit-code', origin, ref, ref+'^{}'], stdout=subprocess.PIPE, text=True)
+                  if proc.returncode == 0:
+                      refs = dict(line.split()[::-1] for line in proc.stdout.splitlines())
+                      return refs.get(ref+'^{}') or refs[ref]
+              raise SystemExit(f'Cannot resolve the upstream tag {ref}')
           if want:
               picks = [r for r in rel if r['tag_name'] == want]
           else:
@@ -79,7 +104,7 @@ jobs:
               key = lambda r: r['published_at']
               picks = sorted(nightly, key=key, reverse=True)[:1] + sorted(stable, key=key, reverse=True)[:1]
           if not picks:
-              raise SystemExit('No matching Windows game release in the official feed')
+              raise SystemExit('No matching Windows game release on GitHub or the release mirror')
           jobs = []
           for r in picks:
               tag = r['tag_name']
@@ -95,9 +120,11 @@ jobs:
                   version, nightly_label = tag[1:], ''
               else:
                   m = re.search(r'(\d{4}-\d{2}-\d{2})', r.get('name') or '') or re.search(r'(\d{4}-\d{2}-\d{2})', tag)
-                  date = m.group(1)
+                  date = m.group(1) if m else r['published_at'][:10]
+                  if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+                      raise SystemExit(f'No nightly date for {tag}')
                   version, nightly_label = f'nightly-{date}', f'{date} {commit[:7]}'
-              jobs.append({'tag': tag, 'commit': commit, 'version': version, 'nightly': nightly_label})
+              jobs.append({'tag': tag, 'commit': commit, 'version': version, 'nightly': nightly_label, 'source': r['source']})
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('matrix=' + json.dumps({'include': jobs}) + '\n')
               out.write('any=' + ('true' if jobs else 'false') + '\n')
@@ -133,9 +160,10 @@ jobs:
         env:
           RELEASE_TAG: ${{ matrix.tag }}
           RELEASE_COMMIT: ${{ matrix.commit }}
+          RELEASE_SOURCE: ${{ matrix.source }}
         run: |
           set -euo pipefail
-          python oneshot/tools/upstream_archive.py "$RELEASE_TAG" "$RELEASE_COMMIT" official
+          python oneshot/tools/upstream_archive.py "$RELEASE_TAG" "$RELEASE_COMMIT" official "$RELEASE_SOURCE"
           exe=official/horizon-client.exe
           base=$(sha256sum "$exe" | cut -d' ' -f1)
           echo "BASE=$base" >> "$GITHUB_ENV"
@@ -147,7 +175,9 @@ jobs:
           git init -q src
           cd src
           git remote add origin "$UPSTREAM"
-          git fetch -q --depth 1 origin "${{ matrix.commit }}"
+          if ! git fetch -q --depth 1 origin "${{ matrix.commit }}"; then
+            git fetch -q --depth 1 "$UPSTREAM_GITHUB" "${{ matrix.commit }}"
+          fi
           git checkout -q FETCH_HEAD
           git log -1 --oneline
       # A release older than the patches (its code differs where they change it) gets no build: the launcher plays
