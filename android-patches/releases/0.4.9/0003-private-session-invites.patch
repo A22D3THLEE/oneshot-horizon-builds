@@ -1,0 +1,415 @@
+diff --git a/crates/horizon-client/src/android_main.rs b/crates/horizon-client/src/android_main.rs
+index b145a068eccdef3406deedaf14bc7fb85dd6b695..791668de5ba9bbfc5bdc20030e36e24a61d33f20 100644
+--- a/crates/horizon-client/src/android_main.rs
++++ b/crates/horizon-client/src/android_main.rs
+@@ -65,23 +65,19 @@ fn android_main(app: AndroidApp) {
+             std::env::set_var("HORIZON_RESOURCES", app_home.join("resources"));
+         }
+         std::env::set_var("HOME", &home);
+-        // Oneshot: the invite code of a shared world, for the launcher's Friends page to copy and share.
+-        if std::env::var_os("HORIZON_ONESHOT_INVITE").is_none() {
+-            std::env::set_var("HORIZON_ONESHOT_INVITE", home.join("invite-code.txt"));
+-        }
+-        // Oneshot: the kept short code (horizon-friends identity.rs), which the launcher shows and reissues.
+-        // It holds the code's secret, and the friends' book sits beside it: both in internal storage, as
+-        // on Android 8-10 any app with the storage permission reads the external files folder. Files
+-        // from before are moved in once (the launcher's FriendsIdentity.moveIn does the same).
+-        if std::env::var_os("HORIZON_FRIENDS_IDENTITY").is_none() {
+-            let private = app.internal_data_path().unwrap_or_else(|| home.clone());
+-            for name in ["friends-identity.txt", "friends-book.txt"] {
+-                move_in(&home.join(name), &private.join(name));
++        // Match Context.getFilesDir() in the launcher. Never write credentials
++        // to the game folder when private storage is unavailable.
++        if let Some(private) = app.internal_data_path() {
++            if std::env::var_os("HORIZON_ONESHOT_INVITE").is_none() {
++                std::env::set_var("HORIZON_ONESHOT_INVITE", private.join("invite-code.txt"));
+             }
+-            std::env::set_var("HORIZON_FRIENDS_IDENTITY", private.join("friends-identity.txt"));
+-        }
+-        if let Some(internal) = app.internal_data_path() {
+-            std::env::set_var("HORIZON_CACHE", internal.join("horizon-cache"));
++            if std::env::var_os("HORIZON_FRIENDS_IDENTITY").is_none() {
++                for name in ["friends-identity.txt", "friends-book.txt"] {
++                    move_in(&home.join(name), &private.join(name));
++                }
++                std::env::set_var("HORIZON_FRIENDS_IDENTITY", private.join("friends-identity.txt"));
++            }
++            std::env::set_var("HORIZON_CACHE", private.join("horizon-cache"));
+         }
+         std::env::set_var("TMPDIR", app.internal_data_path().unwrap_or(home.clone()).join("tmp"));
+         // Oneshot (skin_share.rs): the launcher gives the PC game its skin through env; here the files
+@@ -107,8 +103,10 @@ fn android_main(app: AndroidApp) {
+         }
+         // `join.txt` (written by the launcher screen's PLAY button, one start only): friend:CODE,
+         // steam:CODE or HOST[:PORT] -> the game opens that session like `--server` does on a PC.
+-        let join = home.join("join.txt");
+-        if let Ok(text) = std::fs::read_to_string(&join) {
++        if let Some(private) = app.internal_data_path()
++            && let join = private.join("join.txt")
++            && let Ok(text) = std::fs::read_to_string(&join)
++        {
+             let _ = std::fs::remove_file(&join);
+             let code = text.trim();
+             if !code.is_empty() {
+diff --git a/crates/horizon-client/src/game/android_ime.rs b/crates/horizon-client/src/game/android_ime.rs
+index 72cb822db3fa5eee2b557d21358e2683bd1718be..09bdb143743480acf1ddf499bd737bdb1f76654b 100644
+--- a/crates/horizon-client/src/game/android_ime.rs
++++ b/crates/horizon-client/src/game/android_ime.rs
+@@ -175,11 +175,12 @@ pub(super) fn hosting(code: Option<&str>) {
+         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+         let mut env = vm.attach_current_thread_permanently()?;
+         let activity = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+-        let code = match code {
+-            Some(code) => jni::objects::JObject::from(env.new_string(code)?),
+-            None => jni::objects::JObject::null(),
+-        };
+-        env.call_method(&activity, "hostingChanged", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&code)])?;
++        env.call_method(
++            &activity,
++            "hostingChanged",
++            "(Z)V",
++            &[jni::objects::JValue::Bool(u8::from(code.is_some()))],
++        )?;
+         Ok(())
+     })();
+     if let Err(e) = result {
+diff --git a/packaging/android/java/dev/horizonlab/horizon/FriendsIdentity.java b/packaging/android/java/dev/horizonlab/horizon/FriendsIdentity.java
+index b1150f8f6af0bfef07beea26b96cd413c6229511..e061f56c187a1bb462225b9aeb28cd0199df330a 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/FriendsIdentity.java
++++ b/packaging/android/java/dev/horizonlab/horizon/FriendsIdentity.java
+@@ -10,7 +10,7 @@ import java.security.SecureRandom;
+ import java.util.Locale;
+ 
+ /**
+- * Oneshot: the lasting short code (friends-identity.txt in the game folder, horizon-friends identity.rs): the
++ * Oneshot: the lasting short code (friends-identity.txt in private storage, horizon-friends identity.rs): the
+  * nameplate and secret of the code, the claim that keeps the nameplate this player's on the relay, and the wrong
+  * guesses made on the secret. The launcher shows it and reissues it; the game makes it if it is missing too.
+  */
+@@ -38,7 +38,13 @@ final class FriendsIdentity {
+         moved = true;
+         File from = new File(SetupActivity.home(c)), to = c.getFilesDir();
+         if (from.getAbsoluteFile().equals(to.getAbsoluteFile())) return;
+-        for (String n : new String[] {"friends-identity.txt", "friends-book.txt"}) {
++        // The old one-use invites belong to an expired session. Only the
++        // pending link, which still requires Play, survives the upgrade.
++        for (String n : new String[] {"invite-code.txt", "invite-code.tmp", "join.txt", "join.txt.tmp",
++                "join-last.txt", "join-last.txt.tmp", "join-pending.txt.tmp"}) {
++            new File(from, n).delete();
++        }
++        for (String n : new String[] {"friends-identity.txt", "friends-book.txt", "join-pending.txt"}) {
+             File old = new File(from, n), now = new File(to, n);
+             if (!old.isFile()) continue;
+             try {
+@@ -75,6 +81,7 @@ final class FriendsIdentity {
+         String c = write(f);
+         // Another nameplate than the old one, so its friends can't get in.
+         while (old != null && c.substring(0, 4).equals(old.substring(0, 4))) c = write(f);
++        new File(a.getFilesDir(), "friends-kept.txt").delete();
+         return c;
+     }
+ 
+diff --git a/packaging/android/java/dev/horizonlab/horizon/FriendsPage.java b/packaging/android/java/dev/horizonlab/horizon/FriendsPage.java
+index 32b305adc375f78b94a05b44c019697b9cfaba0f..a0855ccf17b10b561aab5b61c80e78ef2c9cc96c 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/FriendsPage.java
++++ b/packaging/android/java/dev/horizonlab/horizon/FriendsPage.java
+@@ -178,7 +178,7 @@ final class FriendsPage extends Page {
+         host.addView(Ui.text(a, Ui.t("Код этой раздачи", "This sharing's code"), 14, Ui.TEXT, true), Ui.gap(a, 14));
+         hostCode = Ui.text(a, "", 22, Ui.TEXT, true);
+         hostCode.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+-        hostCode.setTextIsSelectable(true);
++        hostCode.setTextIsSelectable(false);
+         host.addView(hostCode);
+         hostNote = note(host, "");
+         copyCode = Ui.button(a, Ui.t("Скопировать код", "Copy code"), false);
+@@ -299,7 +299,7 @@ final class FriendsPage extends Page {
+         code = Net.hostCode(a);
+         boolean has = code != null;
+         hostCode.setVisibility(has ? View.VISIBLE : View.GONE);
+-        hostCode.setText(has ? "friend:" + code : "");
++        hostCode.setText(has ? "friend:••••••••" : "");
+         hostNote.setText(has
+                 ? Ui.t("Отправьте ссылку или код другу: он вставит его во «Друзья» → «Подключиться к другу» и нажмёт ИГРАТЬ.",
+                         "Send the link or the code: your friend pastes it into Join a friend and presses PLAY.")
+@@ -330,7 +330,7 @@ final class FriendsPage extends Page {
+     /** The game's word on the last sharing (friends-kept.txt, horizon-friends host.rs): the relay served another code. */
+     private boolean keptRefused() {
+         try {
+-            java.io.File f = new java.io.File(SetupActivity.home(a), "friends-kept.txt");
++            java.io.File f = new java.io.File(a.getFilesDir(), "friends-kept.txt");
+             return f.isFile() && new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8)
+                     .trim().equals("refused");
+         } catch (Exception e) {
+@@ -348,8 +348,9 @@ final class FriendsPage extends Page {
+                 .setPositiveButton(Ui.t("Перевыпустить", "Reissue"), new android.content.DialogInterface.OnClickListener() {
+                     public void onClick(android.content.DialogInterface d, int w) {
+                         try {
+-                            String c = FriendsIdentity.reissue(a);
+-                            a.say(Ui.t("Новый код: friend:", "New code: friend:") + c, Ui.GREEN);
++                            FriendsIdentity.reissue(a);
++                            a.say(Ui.t("Код обновлён. Нажмите «Скопировать», чтобы получить его.",
++                                    "Code updated. Tap Copy to get it."), Ui.GREEN);
+                         } catch (Exception e) {
+                             a.say(Ui.t("Не удалось: ", "Failed: ") + e.getMessage(), Ui.BAD);
+                         }
+diff --git a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
+index 2aa91697fad5f40bfcebd8b80285260dbf7163d8..c526006444be4e4382862c5963492a9de15608a9 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
++++ b/packaging/android/java/dev/horizonlab/horizon/HorizonActivity.java
+@@ -43,6 +43,7 @@ public class HorizonActivity extends NativeActivity {
+     static native void nativeImeInset(int px);
+ 
+     private TextSink sink;
++    static final String JOINING = "oneshot.joining";
+     private volatile boolean quitting;
+     /** Oneshot: the play-time heartbeat (PlayStats), once a minute while the game is in front. */
+     private final android.os.Handler beats = new android.os.Handler();
+@@ -58,18 +59,14 @@ public class HorizonActivity extends NativeActivity {
+         // Before super.onCreate: that starts the game's thread, which reads device.txt.
+         writeDevice(this);
+         PlayStats.reserveGame(this);
++        if (!PlayStats.alive) new java.io.File(getFilesDir(), "invite-code.txt").delete();
+         super.onCreate(state);
+         // The game is its own process (":game"): the launcher survives a crash and shows it.
+         CrashInfo.install(getApplicationContext());
+         CrashInfo.begin(getApplicationContext());
+         Ui.load(this);
+         if (!PlayStats.alive) {
+-            // A new game in this process (not the same one recreated): a new play session. A left-over
+-            // invite code belongs to the game before; the game writes a new one when sharing starts.
+-            java.io.File home = new java.io.File(SetupActivity.home(this));
+-            new java.io.File(home, "invite-code.txt").delete();
+-            // join-last.txt: the game's thread may already have taken join.txt.
+-            PlayStats.begin(this, new java.io.File(home, "join.txt").isFile() || new java.io.File(home, "join-last.txt").isFile());
++            PlayStats.begin(this, getIntent() != null && getIntent().getBooleanExtra(JOINING, false));
+             PlayStats.alive = true;
+         }
+         applyCutout(this);
+@@ -334,24 +331,17 @@ public class HorizonActivity extends NativeActivity {
+     }
+ 
+     /**
+-     * Oneshot: called from the game thread when the world is shared under {@code code} (a new code
+-     * included), or no longer ({@code null}). HostService keeps the process running behind Home so
+-     * friends can stay; it is started while the game is in front, where Android allows it.
++     * The service needs the running state only. The invite stays in private storage.
+      */
+-    public void hostingChanged(final String code) {
++    public void hostingChanged(final boolean sharing) {
+         runOnUiThread(new Runnable() {
+             public void run() {
+                 android.content.Intent i = new android.content.Intent(HorizonActivity.this, HostService.class);
+-                if (code == null) {
++                if (!sharing) {
+                     stopService(i);
+                     return;
+                 }
+-                HostService s = HostService.running;
+-                if (s != null) {
+-                    s.update(code);
+-                    return;
+-                }
+-                i.putExtra("code", code);
++                if (HostService.running != null) return;
+                 try {
+                     if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+                     else startService(i);
+diff --git a/packaging/android/java/dev/horizonlab/horizon/HostService.java b/packaging/android/java/dev/horizonlab/horizon/HostService.java
+index f91beb2e71077f354e33366e2d37449b48622f17..0c76c815071fba6cae5434ad5f26d4142416d9d4 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/HostService.java
++++ b/packaging/android/java/dev/horizonlab/horizon/HostService.java
+@@ -22,14 +22,13 @@ import android.os.PowerManager;
+ public class HostService extends Service implements Runnable {
+     static final String CHANNEL = "host";
+     static final int ID = 3;
+-    /** The running service, for the game to change the code it shows without starting it again. */
++    /** The game starts only one foreground service per sharing session. */
+     static volatile HostService running;
+ 
+     private final Handler handler = new Handler();
+     private PowerManager.WakeLock wake;
+     private WifiManager.WifiLock wifi;
+     private NotificationManager nm;
+-    private String code = "";
+ 
+     @Override
+     public void onCreate() {
+@@ -43,8 +42,6 @@ public class HostService extends Service implements Runnable {
+ 
+     @Override
+     public int onStartCommand(Intent intent, int flags, int startId) {
+-        String c = intent != null ? intent.getStringExtra("code") : null;
+-        if (c != null) code = c;
+         Notification n = build();
+         if (android.os.Build.VERSION.SDK_INT >= 34) {
+             // specialUse: no daily limit, unlike dataSync on Android 15.
+@@ -70,21 +67,13 @@ public class HostService extends Service implements Runnable {
+         return START_NOT_STICKY;
+     }
+ 
+-    /** From the game, on the main thread: a new code to show. */
+-    void update(String c) {
+-        code = c;
+-        nm.notify(ID, build());
+-    }
+-
+     private Notification build() {
+         Intent open = new Intent(this, HorizonActivity.class);
+         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+         PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+         Notification.Builder b = android.os.Build.VERSION.SDK_INT >= 26
+                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
+-        String text = code.isEmpty()
+-                ? Ui.t("Друзья могут зайти, пока это уведомление есть.", "Friends can join while this notification is here.")
+-                : Ui.t("Код: ", "Code: ") + code;
++        String text = Ui.t("Друзья могут зайти, пока мир открыт.", "Friends can join while the world is open.");
+         return b.setSmallIcon(android.R.drawable.ic_menu_share)
+                 .setContentTitle(Ui.t("Мир открыт для друзей", "World open to friends"))
+                 .setContentText(text)
+@@ -96,7 +85,7 @@ public class HostService extends Service implements Runnable {
+ 
+     /** The game removes invite-code.txt when sharing ends: a stop that never came ends it too. */
+     public void run() {
+-        if (!new java.io.File(SetupActivity.home(this), "invite-code.txt").isFile()) {
++        if (!new java.io.File(getFilesDir(), "invite-code.txt").isFile()) {
+             stopSelf();
+             return;
+         }
+diff --git a/packaging/android/java/dev/horizonlab/horizon/Net.java b/packaging/android/java/dev/horizonlab/horizon/Net.java
+index 8b9f3835a14c328ccace69b80f2c5d23e665ce12..c432b8b4d7de2a32db5b87a334bc247eca68073c 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/Net.java
++++ b/packaging/android/java/dev/horizonlab/horizon/Net.java
+@@ -54,7 +54,8 @@ final class Net {
+     /** The code the running game shares now (invite-code.txt), or null. */
+     static String hostCode(Activity a) {
+         try {
+-            File f = new File(SetupActivity.home(a), "invite-code.txt");
++            if (!PlayStats.gameRunning(a)) return null;
++            File f = new File(a.getFilesDir(), "invite-code.txt");
+             return f.isFile() ? normalize(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim()) : null;
+         } catch (Exception e) {
+             return null;
+diff --git a/packaging/android/java/dev/horizonlab/horizon/PlayStats.java b/packaging/android/java/dev/horizonlab/horizon/PlayStats.java
+index 5b87825f3d0c7512de839749032d3685d7527fbf..cbd68429e08bcb6863939d02a9fd5154d367f937 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/PlayStats.java
++++ b/packaging/android/java/dev/horizonlab/horizon/PlayStats.java
+@@ -134,7 +134,7 @@ final class PlayStats {
+         if (!"1".equals(s.get("paused"))) s.put("played", "" + (num(s, "played") + Math.max(0, Math.min(now - num(s, "beat"), 120000))));
+         s.put("beat", "" + now);
+         if (paused != null) s.put("paused", paused ? "1" : "0");
+-        if (new File(SetupActivity.home(c), "invite-code.txt").isFile()) s.put("friends", "1");
++        if (new File(c.getFilesDir(), "invite-code.txt").isFile()) s.put("friends", "1");
+         write(f, s);
+     }
+ 
+diff --git a/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java b/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
+index 53a6e663f8314e3a08dd39b51e8cc50d773188f3..52056309f4d50700d192d15b90ceaa7c08fa6c37 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
++++ b/packaging/android/java/dev/horizonlab/horizon/ProfileActivity.java
+@@ -210,7 +210,7 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
+         settingsBlocks(settings);
+         settings.tail();
+         pages[SETTINGS] = settings;
+-        join.setText(readJoin());
++        join.setSaveEnabled(false);
+ 
+         setContentView(root);
+         Ui.fitInsets(root);
+@@ -687,7 +687,7 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
+ 
+     /** SetupActivity keeps an oneshot://join link here: the code goes into the join field. */
+     private void pendingJoin() {
+-        File f = new File(dir, "join-pending.txt");
++        File f = new File(getFilesDir(), "join-pending.txt");
+         if (!f.isFile()) return;
+         String c = "";
+         try {
+@@ -695,8 +695,11 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
+         } catch (Exception ignored) {
+         }
+         f.delete();
+-        if (c.isEmpty()) return;
+-        setJoin(c);
++        // SetupActivity stored the normalised code without its prefix or dash.
++        // Mark short codes explicitly so they cannot be mistaken for host names.
++        String code = Net.normalize("friend:" + c);
++        if (code == null) return;
++        setJoin("friend:" + code);
+         show(FRIENDS);
+         say(PlayStats.gameRunning(this)
+                 ? Ui.t("Код друга вставлен. Сначала выйдите из игры (меню → Выйти из игры), затем нажмите ИГРАТЬ.",
+@@ -844,28 +847,17 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
+         }
+     }
+ 
+-    private String readJoin() {
+-        new File(dir, "join-last.txt").delete();
+-        return "";
+-    }
+-
+-    /** join.txt is read once by the game at start (android_main.rs) and deleted; join-last.txt keeps the field. */
+-    private void saveJoin() {
+-        String code = join.getText().toString().trim().replaceAll("\\s+", "");
+-        // Typed by hand (K7QM-3XPD, Friend:...): the same friend:CODE that Paste gives.
+-        String c = Net.normalize(code);
+-        if (c != null) code = "friend:" + c;
+-        try {
+-            new File(dir, "join.txt").delete();
+-            File last = new File(dir, "join-last.txt");
+-            if (code.isEmpty()) {
+-                last.delete();
+-                return;
+-            }
+-            write(last, code.getBytes(StandardCharsets.UTF_8));
+-            write(new File(dir, "join.txt"), code.getBytes(StandardCharsets.UTF_8));
+-        } catch (Exception ignored) {
+-        }
++    /** Write the one-use destination for the new game process. */
++    private boolean prepareJoin(boolean joining) throws Exception {
++        File target = new File(getFilesDir(), "join.txt");
++        Files.deleteIfExists(target.toPath());
++        if (!joining) return false;
++        String address = join.getText().toString().trim().replaceAll("\\s+", "");
++        if (address.isEmpty()) return false;
++        String code = Net.normalize(address);
++        if (code != null) address = "friend:" + code;
++        write(target, address.getBytes(StandardCharsets.UTF_8));
++        return true;
+     }
+ 
+     private void play() {
+@@ -899,13 +891,15 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
+             show(HOME);
+             return;
+         }
+-        if (join) {
+-            saveJoin();
+-        } else {
+-            new File(dir, "join.txt").delete();
+-            new File(dir, "join-last.txt").delete();
+-        }
+         Intent i = new Intent(this, HorizonActivity.class);
++        try {
++            i.putExtra(HorizonActivity.JOINING, prepareJoin(join));
++        } catch (Exception e) {
++            new File(dir, "world-pending.txt").delete();
++            say(Ui.t("Не удалось подготовить подключение. Повторите попытку.",
++                    "Could not prepare the connection. Please try again."), Ui.BAD);
++            return;
++        }
+         i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+         startActivity(i);
+         overridePendingTransition(0, 0);
+diff --git a/packaging/android/java/dev/horizonlab/horizon/SetupActivity.java b/packaging/android/java/dev/horizonlab/horizon/SetupActivity.java
+index 0ccc909da6dcffb0857b0f844365a7309689dfb0..0e0506270054dcbe44560c033726b3fc401cd9e6 100644
+--- a/packaging/android/java/dev/horizonlab/horizon/SetupActivity.java
++++ b/packaging/android/java/dev/horizonlab/horizon/SetupActivity.java
+@@ -72,7 +72,7 @@ public class SetupActivity extends Activity
+             String c = Net.normalize(raw == null ? "" : "friend:" + raw.replace("/", ""));
+             if (c != null) {
+                 try {
+-                    ProfileActivity.write(new File(home, "join-pending.txt"), c.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++                    ProfileActivity.write(new File(getFilesDir(), "join-pending.txt"), c.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                 } catch (Exception ignored) {
+                 }
+             }
