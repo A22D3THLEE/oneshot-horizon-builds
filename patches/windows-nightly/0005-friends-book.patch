@@ -94,7 +94,7 @@ index 1052473..359733b 100644
          let rule_registry = create.map_or_else(
              || Arc::new(crate::game::api_values::game_rule_registry()),
 diff --git a/crates/horizon-client/src/multiplayer.rs b/crates/horizon-client/src/multiplayer.rs
-index 071bfa4..9c99e39 100644
+index 071bfa4..aa6d107 100644
 --- a/crates/horizon-client/src/multiplayer.rs
 +++ b/crates/horizon-client/src/multiplayer.rs
 @@ -263,6 +263,81 @@ impl DisconnectTitle {
@@ -247,7 +247,7 @@ index 071bfa4..9c99e39 100644
              }
              Self::Disconnected {
                  title,
-@@ -2021,6 +2114,15 @@ impl Screen {
+@@ -2021,6 +2114,16 @@ impl Screen {
                      server_name: None,
                  };
              }
@@ -257,6 +257,7 @@ index 071bfa4..9c99e39 100644
 +                    return Outcome::Connect {
 +                        address,
 +                        lan: false,
++                        server_name: None,
 +                    };
 +                }
 +            }
