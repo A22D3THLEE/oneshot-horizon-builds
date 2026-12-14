@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           # The set of patches: a release built with another set is built again.
-          export PATCHES=$(cat patches/*.patch patches/windows-gitlab/*.patch patches/stable/*.patch tools/upstream_archive.py .github/workflows/build.yml | sha256sum | cut -c1-16)
+          export PATCHES=$(cat patches/*.patch patches/windows-gitlab/*.patch patches/windows-nightly/*.patch patches/stable/*.patch tools/upstream_archive.py .github/workflows/build.yml | sha256sum | cut -c1-16)
           echo "patches=$PATCHES" >> "$GITHUB_OUTPUT"
           if ! gh api 'repos/horizon-rust/horizon/releases?per_page=100' --paginate --slurp | jq -e 'if all(.[]; type == "array") then add // [] else error("invalid GitHub releases") end' > github.json; then
             echo "::warning::Could not read the upstream GitHub releases"
@@ -187,16 +187,17 @@ jobs:
         run: |
           set -euo pipefail
           cd src
-          # Each patch is a feature, named after its file (0001-skin-share.patch: skin-share). One that no longer fits
-          # this release is left out and the build has the others; without the first (the reason for the build) there
-          # is no build for this release, and the launcher plays the official game.
+          # Current Windows releases need the whole feature set. Keep the previous
+          # source layouts available for manually requested historical releases.
           features=""
           for p in ../oneshot/patches/*.patch; do
             name=$(basename "$p" .patch); feature=${name#*-}
             # Older releases have their own port of a patch in patches/stable/ (the code differs there).
             ok=""
             candidates=("../oneshot/patches/windows-gitlab/$name.patch" "$p")
-            if [[ "${{ matrix.tag }}" == v0.2.97 ]]; then
+            if [[ "${{ matrix.tag }}" == nightly* ]]; then
+              candidates=("../oneshot/patches/windows-nightly/$name.patch" "${candidates[@]}")
+            elif [[ "${{ matrix.tag }}" == v0.2.97 ]]; then
               candidates=("../oneshot/patches/stable/$name.patch" "$p")
             fi
             for candidate in "${candidates[@]}"; do
@@ -205,12 +206,9 @@ jobs:
             done
             if [[ -n "$ok" ]]; then
               echo "Applied $name"; features="${features:+$features,}$feature"
-            elif [[ "${{ matrix.tag }}" == v0.2.97 ]]; then
-              echo "::error::Stable v0.2.97 requires $name"; exit 1
+            elif [[ "${{ matrix.tag }}" == v0.2.97 || "${{ matrix.tag }}" == nightly* ]]; then
+              echo "::error::$name does not apply to ${{ matrix.tag }}; the patch needs porting"; exit 1
             elif [[ "$name" == 0001-* ]]; then
-              if [[ "${{ matrix.tag }}" == nightly* ]]; then
-                echo "::error::$name does not apply to ${{ matrix.tag }}; the patch needs porting"; exit 1
-              fi
               echo "::notice::$name does not apply to ${{ matrix.tag }}; no Oneshot build for it"
               echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
             else
