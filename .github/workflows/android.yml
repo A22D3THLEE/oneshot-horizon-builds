@@ -1,5 +1,5 @@
 name: Build Oneshot Horizon for Android
-# Builds an Android APK (arm64-v8a + armeabi-v7a) of Horizon by hand. The source is the unofficial Android port of Rayan-XOO
+# Builds an Android APK (arm64-v8a, armeabi-v7a and x86_64) of Horizon by hand. The source is the unofficial Android port of Rayan-XOO
 # (MIT; a fork of horizon-rust/horizon with the Android layer: NativeActivity, touch controls, setup screen),
 # pinned to a commit, with Oneshot's patches on top when `patches` is on. The APK is a workflow artifact; with
 # `publish` on (and the signing secrets set) it is also a release tagged android-<versionCode>, which the app's
@@ -137,7 +137,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Room on the disk (two Android targets)
+      - name: Room on the disk for Android targets
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
           df -h /
@@ -147,7 +147,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
           # armv7 too: a 32-bit Android phone (many cheap and Android Go ones) installs the APK only with it.
-          rustup target add aarch64-linux-android armv7-linux-androideabi
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
           rustc --version
       - name: Android SDK and NDK
@@ -164,8 +164,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src/target
-          # abi2: the armv7 build is in it too (a new key, so the cache is saved again with it).
-          key: android-${{ inputs.profile }}-abi2-${{ hashFiles('src/Cargo.lock') }}
+          # Retain the separate ARM64, ARMv7 and x86-64 build outputs.
+          key: android-${{ inputs.profile }}-abi3-${{ hashFiles('src/Cargo.lock') }}
           restore-keys: android-${{ inputs.profile }}-
       - name: The signing key
         env:
@@ -192,9 +192,24 @@ jobs:
           cd src
           export JAVAC="$JAVA_HOME/bin/javac"
           export HORIZON_ABIS="arm64-v8a armeabi-v7a"
+          if [[ "$(git rev-parse HEAD)" == 9a517d2e53e46744a510f1791373489e79f69f47 ]]; then
+            HORIZON_ABIS+=" x86_64"
+          fi
           sed -i 's/\r$//' packaging/android/build_apk.sh
           bash ./packaging/android/build_apk.sh
           cd target/android
+          python3 - <<'PY'
+          import os, zipfile
+          targets = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40), "x86_64": (2, 62)}
+          with zipfile.ZipFile("horizon.apk") as apk:
+              for abi in os.environ["HORIZON_ABIS"].split():
+                  with apk.open(f"lib/{abi}/libhorizon.so") as library:
+                      header = library.read(20)
+                  actual = (header[4], int.from_bytes(header[18:20], "little"))
+                  if header[:4] != b"\x7fELF" or actual != targets[abi]:
+                      raise SystemExit(f"Invalid library for {abi}")
+                  print(f"Verified library for {abi}")
+          PY
           sha256sum horizon.apk | tee horizon.apk.sha256
           {
             echo "### APK"
