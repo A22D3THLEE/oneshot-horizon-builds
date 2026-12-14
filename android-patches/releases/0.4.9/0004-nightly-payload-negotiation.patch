@@ -1,0 +1,203 @@
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index e8cf0690171e3e299f76f493d66864c37807e06e..e6368ba2205d063a5d4595340f639b07aba00cdb 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1139,6 +1139,7 @@ fn configure(
+ ) -> Result<Dynamic, Reason> {
+     let mut registries = Dynamic::default();
+     let mut content_verified = false;
++    let mut channels = horizon_protocol::mobile_payloads::Handshake::default();
+     let reply = |p: cfg::Serverbound| -> Result<(), Reason> {
+         match writer.lock().unwrap().as_mut() {
+             Some(w) => w
+@@ -1155,6 +1156,24 @@ fn configure(
+             .map_err(|e| Reason::plain(connection_lost(e, lang)))?
+         {
+             cfg::Clientbound::KeepAlive(k) => reply(cfg::Serverbound::KeepAlive(k))?,
++            cfg::Clientbound::CustomPayload(p)
++                if p.channel == horizon_protocol::mobile_payloads::CHANNEL =>
++            {
++                if let Some(data) = channels.receive(&p.data)
++                    .map_err(|e| Reason::plain(e.to_string()))?
++                {
++                    let mut version = horizon_protocol::buf::Writer::new();
++                    version.string(&crate::crash::version());
++                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: "horizon:build".into(),
++                        data: version.data,
++                    }))?;
++                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: horizon_protocol::mobile_payloads::CHANNEL.into(),
++                        data,
++                    }))?;
++                }
++            }
+             cfg::Clientbound::CustomPayload(p) if p.channel == crate::content_identity::CHANNEL => {
+                 let hash = crate::content_identity::identity(resources)
+                     .map_err(|_| Reason::plain(crate::content_identity::MISMATCH.to_string()))?;
+@@ -1247,6 +1266,7 @@ fn configure(
+             }
+             cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
+             cfg::Clientbound::FinishConfiguration(_) => {
++                channels.finish().map_err(|e| Reason::plain(e.to_string()))?;
+                 registries.custom_components = content_verified;
+                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+                 let w = w.as_mut().ok_or_else(|| Reason::plain("Disconnected"))?;
+diff --git a/crates/horizon-protocol/src/lib.rs b/crates/horizon-protocol/src/lib.rs
+index 434695fba80f2a10d684d481fe8398269522a260..4b14bfa3aa4eb73e1c0cd44ebdeacaf1c1122fe6 100644
+--- a/crates/horizon-protocol/src/lib.rs
++++ b/crates/horizon-protocol/src/lib.rs
+@@ -15,6 +15,7 @@ pub mod hash_ops;
+ pub mod ids;
+ pub mod item;
+ pub mod menu_extra;
++pub mod mobile_payloads;
+ pub mod mod_list;
+ pub mod mod_net;
+ pub mod packets;
+diff --git a/crates/horizon-protocol/src/mobile_payloads.rs b/crates/horizon-protocol/src/mobile_payloads.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f5c0fea6e8916ff002c94ca72104f6f15fb97aa
+--- /dev/null
++++ b/crates/horizon-protocol/src/mobile_payloads.rs
+@@ -0,0 +1,140 @@
++//! OneShot Android has no mod channels. Negotiate the empty set with newer
++//! Horizon peers (payload_negotiation.rs, 7ec3f5b, transport revision 1).
++//! Older servers do not send this channel, so the client waits for a request.
++use crate::buf::{Codec, Ident, Reader, Writer};
++use crate::{Error, Result};
++use std::collections::HashSet;
++
++pub const CHANNEL: &str = "horizon:payloads";
++const REVISION: u8 = 1;
++const QUERY: u8 = 0;
++const OFFER: u8 = 1;
++
++#[derive(Default)]
++pub struct Handshake {
++    sent: bool,
++    received: bool,
++}
++
++impl Handshake {
++    /// Return a single offer per configuration, even for crossed queries.
++    pub fn receive(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
++        if self.received || bytes.len() > 1_048_576 {
++            return Err(Error::new("Unexpected Horizon payload manifest"));
++        }
++        let mut input = Reader::new(bytes);
++        let kind = input.u8()?;
++        if input.u8()? != REVISION {
++            return Err(Error::new("Incompatible Horizon payload protocol"));
++        }
++        match kind {
++            QUERY => {}
++            OFFER => verify_optional_channels(&mut input)?,
++            _ => return Err(Error::new("Unknown Horizon negotiation message")),
++        }
++        if input.remaining() != 0 {
++            return Err(Error::new("Trailing Horizon negotiation data"));
++        }
++        self.received = kind == OFFER;
++        if self.sent {
++            return Ok(None);
++        }
++        self.sent = true;
++        let mut reply = Writer::new();
++        reply.u8(OFFER);
++        reply.u8(REVISION);
++        reply.varint(0);
++        Ok(Some(reply.data))
++    }
++
++    pub fn finish(&self) -> Result<()> {
++        if self.sent && !self.received {
++            return Err(Error::new("Incomplete Horizon payload negotiation"));
++        }
++        Ok(())
++    }
++}
++
++fn verify_optional_channels(input: &mut Reader<'_>) -> Result<()> {
++    let mut seen = HashSet::new();
++    for _ in 0..input.count(4096)? {
++        let phase = input.u8()?;
++        let id = input.string(32767)?;
++        let flow = input.u8()?;
++        let version = input.string(32767)?;
++        let optional = input.u8()?;
++        let mut encoded = Writer::new();
++        encoded.string(&id);
++        if phase > 1
++            || flow > 2
++            || optional > 1
++            || version.trim().is_empty()
++            || !id
++                .split_once(':')
++                .is_some_and(|(ns, path)| !ns.is_empty() && !path.is_empty())
++            || Ident::read(&mut Reader::new(&encoded.data))? != id
++            || !seen.insert((phase, id))
++        {
++            return Err(Error::new("Invalid Horizon payload declaration"));
++        }
++        if optional == 0 {
++            return Err(Error::new(
++                "This server requires a channel unavailable on OneShot Android",
++            ));
++        }
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn offer(count: usize, optional: bool) -> Vec<u8> {
++        let mut w = Writer::new();
++        w.u8(OFFER);
++        w.u8(REVISION);
++        w.varint(count as i32);
++        for _ in 0..count {
++            w.u8(1);
++            w.string("horizon:test");
++            w.u8(0);
++            w.string("1");
++            w.bool(optional);
++        }
++        w.data
++    }
++
++    #[test]
++    fn silent_server_and_desktop_query() {
++        let mut session = Handshake::default();
++        session.finish().unwrap();
++        assert_eq!(session.receive(&[0, 1]).unwrap(), Some(vec![1, 1, 0]));
++        assert!(session.receive(&[0, 1]).unwrap().is_none());
++        assert!(session.finish().is_err());
++        assert!(session.receive(&offer(1, true)).unwrap().is_none());
++        session.finish().unwrap();
++        assert!(session.receive(&[1, 1, 0]).is_err());
++    }
++
++    #[test]
++    fn offer_first_and_invalid_manifests() {
++        let mut session = Handshake::default();
++        assert_eq!(
++            session.receive(&offer(1, true)).unwrap(),
++            Some(vec![1, 1, 0])
++        );
++        session.finish().unwrap();
++        for invalid in [
++            offer(1, false),
++            offer(2, true),
++            vec![0, 2],
++            vec![0, 1, 0],
++            vec![1, 1, 1],
++            vec![1, 1, 129, 32],
++            vec![0; 1_048_577],
++        ] {
++            assert!(Handshake::default().receive(&invalid).is_err());
++        }
++    }
++}
