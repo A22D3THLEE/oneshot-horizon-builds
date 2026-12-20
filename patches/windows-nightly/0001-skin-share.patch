@@ -11,13 +11,13 @@ index d5d8791..4c65075 100644
  pub mod osk;
  pub mod patrol;
 diff --git a/crates/horizon-client/src/game/network/remote/apply_packet.rs b/crates/horizon-client/src/game/network/remote/apply_packet.rs
-index 208c500..7d60939 100644
+index a1f9e26..f1f4f5b 100644
 --- a/crates/horizon-client/src/game/network/remote/apply_packet.rs
 +++ b/crates/horizon-client/src/game/network/remote/apply_packet.rs
-@@ -1951,6 +1951,13 @@ impl Game<'_> {
-                                             verified: false,
-                                         });
-                                 }
+@@ -2092,6 +2092,13 @@ impl Game<'_> {
+                                 r.tab_players.entry(e.uuid).or_insert_with(|| {
+                                     horizon_client::tab_list::TabPlayer::new(e.uuid, name.clone())
+                                 });
 +                                if let Some(p) = e
 +                                    .properties
 +                                    .iter()
@@ -25,10 +25,10 @@ index 208c500..7d60939 100644
 +                                {
 +                                    r.oneshot_skins.entry(e.uuid).or_insert(p.value.clone());
 +                                }
-                             }
-                         }
-                     }
-@@ -2018,6 +2025,7 @@ impl Game<'_> {
+                                 if let Some(t) = e.properties.iter().find(|p| p.name == "textures")
+                                 {
+                                     // The raw property travels with the
+@@ -2180,6 +2187,7 @@ impl Game<'_> {
                          r.chat_sessions.remove(&u);
                          r.chat_validators.remove(&u);
                          r.skin_textures.remove(&u);
@@ -74,10 +74,12 @@ index 735dfd9..f24989c 100644
      own_profile: OwnProfile,
      /// The skin texture each profile's players show, once its download is ready.
 diff --git a/crates/horizon-client/src/game/network/remote/skins.rs b/crates/horizon-client/src/game/network/remote/skins.rs
-index 03a939e..6068edb 100644
+index 3d6cc70..42163ef 100644
 --- a/crates/horizon-client/src/game/network/remote/skins.rs
 +++ b/crates/horizon-client/src/game/network/remote/skins.rs
-@@ -325,6 +325,69 @@ impl Game<'_> {
+@@ -320,6 +320,69 @@ impl Game<'_> {
+                 if let Some(cape) = horizon_client::skins::cape(&textures) {
+                     capes.insert(uuid, cape);
                  }
              }
          }
@@ -145,8 +147,6 @@ index 03a939e..6068edb 100644
 +            }
 +        }
          // An offline name's skin from the launcher, where neither the server
-         // nor an account gives the local player one.
-         if !replay
 diff --git a/crates/horizon-client/src/game/world/integrated.rs b/crates/horizon-client/src/game/world/integrated.rs
 index bb04b69..1052473 100644
 --- a/crates/horizon-client/src/game/world/integrated.rs

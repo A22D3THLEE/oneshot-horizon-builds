@@ -11,7 +11,7 @@ index 5f134a8..6cb05f5 100644
   "horizon-guest-stack",
   "horizon-hdr",
 diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
-index 558dbc6..20737de 100644
+index 85a1342..83c38cd 100644
 --- a/crates/horizon-client-lib/Cargo.toml
 +++ b/crates/horizon-client-lib/Cargo.toml
 @@ -16,6 +16,7 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
@@ -22,14 +22,14 @@ index 558dbc6..20737de 100644
  horizon-guest-stack = { path = "../horizon-guest-stack" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
  horizon-engine-slots = { path = "../horizon-engine-slots" }
-@@ -135,6 +136,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
- wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
- 
- [features]
+@@ -138,6 +139,7 @@ test-publication-scope = []
+ test-residency-observer = []
+ # Landing a fetched account status for the game tests only.
+ test-account-status = []
 +friends = ["dep:horizon-friends"]
- # Scoped observations for compiled-guest executor tests only.
- test-payload-probe = []
- # Isolated server-publication slots for resource-backed game fixtures only.
+ default = ["audio", "controllers"]
+ # Dev-only: the ignored tracker-send benchmark uses the executable's allocator.
+ tracker-send-bench = []
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
 index f9154c5..a46532a 100644
 --- a/crates/horizon-client/Cargo.toml
@@ -68,18 +68,18 @@ index cc78414..46ea53a 100644
    "LOD Distance": "Дистанция LOD",
    "Far Detail": "Детализация вдали",
 diff --git a/crates/horizon-client/src/game/network/remote/connection.rs b/crates/horizon-client/src/game/network/remote/connection.rs
-index 61eeb5e..5cd4719 100644
+index 019a242..98dd8fa 100644
 --- a/crates/horizon-client/src/game/network/remote/connection.rs
 +++ b/crates/horizon-client/src/game/network/remote/connection.rs
-@@ -169,6 +169,8 @@ impl Game<'_> {
-         realm: bool,
-         server_name: Option<&str>,
-     ) -> Result<()> {
-+        #[cfg(feature = "friends")]
-+        horizon_friends::book::set_name(name);
-         self.realm_session = realm;
+@@ -173,6 +173,8 @@ impl Game<'_> {
          // A new connection starts with no menu: a snapshot detached on a
          // previous one has nothing to serve here.
+         self.mod_screen_detached_menu = None;
++        #[cfg(feature = "friends")]
++        horizon_friends::book::set_name(name);
+         self.reset_tutorial();
+         self.perf.world_opening();
+         // A server's own biomes come over the connection; the last local
 diff --git a/crates/horizon-client/src/game/world/integrated.rs b/crates/horizon-client/src/game/world/integrated.rs
 index 1052473..359733b 100644
 --- a/crates/horizon-client/src/game/world/integrated.rs
