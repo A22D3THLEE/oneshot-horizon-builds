@@ -26,7 +26,6 @@ index 5d61dd6..46a280e 100644
              images.push((format!("horizon/trim{i}"), trim.0, trim.1, Vec::new()));
          }
 diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
-index 9ac57ef..6c6a014 100644
 --- a/crates/horizon-client-render/src/skins.rs
 +++ b/crates/horizon-client-render/src/skins.rs
 @@ -1074,20 +1074,22 @@ pub fn cape(textures: &Textures) -> Option<String> {
@@ -58,15 +57,6 @@ index 9ac57ef..6c6a014 100644
              img[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
          }
      }
-@@ -1131,7 +1133,7 @@ pub const OFFLINE_SKIN_LOCATION: &str = "horizon/offline_skin";
- fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bool), String> {
-     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-     let (w, h, rgba) = crate::hud::decode_bytes(&bytes).map_err(|e| e.to_string())?;
--    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64 or 64x32 skin")?;
-+    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64, 64x32 or 128x128 skin")?;
-     Ok((skin, model == "slim"))
- }
- 
 @@ -1261,17 +1263,21 @@ fn processed(processors: &[Processor], width: u32, height: u32, rgba: &[u8]) ->
  }
  

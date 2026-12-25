@@ -1,0 +1,20 @@
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -1171,7 +1173,7 @@ fn png_shape_allowed(bytes: &[u8], exact_skin: bool) -> bool {
+         return false;
+     };
+     if exact_skin {
+-        matches!((w, h), (64, 32) | (64, 64))
++        matches!((w, h), (64, 32) | (64, 64) | (128, 128))
+     } else {
+         w > 0 && h > 0 && w <= MAX_SKIN_IMAGE_SIDE && h <= MAX_SKIN_IMAGE_SIDE
+     }
+@@ -1221,6 +1223,6 @@ pub const OFFLINE_SKIN_LOCATION: &str = "horizon/offline_skin";
+ fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bool), String> {
+     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+     let (w, h, rgba) = decode_checked(&bytes, true)?;
+-    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64 or 64x32 skin")?;
++    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64, 64x32 or 128x128 skin")?;
+     Ok((skin, model == "slim"))
+ }

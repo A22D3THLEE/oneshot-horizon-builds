@@ -40,7 +40,7 @@ diff --git a/crates/horizon-client/src/game/network/remote/connection.rs b/crate
 index b7d0d3e..61eeb5e 100644
 --- a/crates/horizon-client/src/game/network/remote/connection.rs
 +++ b/crates/horizon-client/src/game/network/remote/connection.rs
-@@ -470,6 +470,8 @@ impl Game<'_> {
+@@ -470,5 +470,7 @@ impl Game<'_> {
              players: HashMap::new(),
              tab_players: HashMap::new(),
              skin_textures: HashMap::new(),
@@ -48,8 +48,7 @@ index b7d0d3e..61eeb5e 100644
 +            oneshot_pictures: HashMap::new(),
              own_profile: OwnProfile::Idle,
              skins: HashMap::new(),
-             skins_revision: 0,
-@@ -736,6 +738,8 @@ impl Game<'_> {
+@@ -736,5 +738,7 @@ impl Game<'_> {
              players: HashMap::new(),
              tab_players: HashMap::new(),
              skin_textures: HashMap::new(),
@@ -57,7 +56,6 @@ index b7d0d3e..61eeb5e 100644
 +            oneshot_pictures: HashMap::new(),
              own_profile: OwnProfile::Idle,
              skins: HashMap::new(),
-             skins_revision: 0,
 diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
 index 735dfd9..f24989c 100644
 --- a/crates/horizon-client/src/game/network/remote/mod.rs
@@ -210,27 +208,6 @@ index feb35b1..78f76f8 100644
  struct Parts {
      payload_transport: Arc<Transport>,
      hidden_cauldron_kind: Option<i32>,
-diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
-index dddb2f5..1edff2a 100644
---- a/crates/horizon-client/src/net.rs
-+++ b/crates/horizon-client/src/net.rs
-@@ -1394,10 +1394,15 @@ fn run(
-                 c.enable_encryption(&secret);
-             }
-             login::Clientbound::CustomQuery(q) => {
-+                // An offline-mode server asking for the launcher's signed skin (skin_share.rs); every other
-+                // channel is unknown here, as in vanilla.
-+                let payload = (q.channel == crate::skin_share::CHANNEL)
-+                    .then(crate::skin_share::answer)
-+                    .flatten();
-                 c.send(
-                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
-                         transaction: q.transaction,
--                        payload: None,
-+                        payload,
-                     })
-                     .encode(),
-                 )
 diff --git a/crates/horizon-client/src/skin_share.rs b/crates/horizon-client/src/skin_share.rs
 new file mode 100644
 index 0000000..caa9cde

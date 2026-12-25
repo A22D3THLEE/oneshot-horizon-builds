@@ -2,32 +2,27 @@ diff --git a/Cargo.lock b/Cargo.lock
 index 5f134a8..6cb05f5 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2547,6 +2547,7 @@ dependencies = [
+@@ -2575,5 +2575,6 @@ dependencies = [
   "horizon-command",
   "horizon-core",
   "horizon-engine-slots",
 + "horizon-friends",
   "horizon-game-discovery",
   "horizon-guest-stack",
-  "horizon-hdr",
 diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
 index 85a1342..83c38cd 100644
 --- a/crates/horizon-client-lib/Cargo.toml
 +++ b/crates/horizon-client-lib/Cargo.toml
-@@ -16,6 +16,7 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
- path = "../horizon-client/src/client_lib.rs"
- 
- [dependencies]
-+horizon-friends = { path = "../horizon-friends", optional = true }
+@@ -19,5 +19,6 @@
  horizon-guest-stack = { path = "../horizon-guest-stack" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
  horizon-engine-slots = { path = "../horizon-engine-slots" }
-@@ -138,6 +139,7 @@ test-publication-scope = []
- test-residency-observer = []
- # Landing a fetched account status for the game tests only.
- test-account-status = []
-+friends = ["dep:horizon-friends"]
++horizon-friends = { path = "../horizon-friends", optional = true }
+ horizon-hooks = { path = "../horizon-hooks" }
+ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
+@@ -145,3 +146,4 @@ test-anticheat-clock = []
  default = ["audio", "controllers"]
++friends = ["dep:horizon-friends"]
  # Dev-only: the ignored tracker-send benchmark uses the executable's allocator.
  tracker-send-bench = []
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
@@ -47,14 +42,11 @@ diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horiz
 index 17089c0..f2a2619 100644
 --- a/crates/horizon-client/assets/horizon/lang/en_us.json
 +++ b/crates/horizon-client/assets/horizon/lang/en_us.json
-@@ -327,6 +327,7 @@
+@@ -322,3 +322,4 @@
    "horizon.multiplayer.join_friend": "Join a Friend",
++  "horizon.multiplayer.recent_friends": "Played with recently",
    "horizon.multiplayer.invite_code": "Invite Code",
    "horizon.multiplayer.relay": "Relay (optional)",
-+  "horizon.multiplayer.recent_friends": "Played with recently",
-   "Preset": "Preset",
-   "Horizon Preset": "Horizon Preset",
-   "LOD Distance": "LOD Distance",
 diff --git a/crates/horizon-client/assets/horizon/lang/ru_ru.json b/crates/horizon-client/assets/horizon/lang/ru_ru.json
 index cc78414..46ea53a 100644
 --- a/crates/horizon-client/assets/horizon/lang/ru_ru.json

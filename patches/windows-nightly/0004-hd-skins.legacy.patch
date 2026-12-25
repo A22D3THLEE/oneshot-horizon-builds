@@ -1,0 +1,11 @@
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -1131,6 +1133,6 @@ pub const OFFLINE_SKIN_LOCATION: &str = "horizon/offline_skin";
+ fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bool), String> {
+     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+     let (w, h, rgba) = crate::hud::decode_bytes(&bytes).map_err(|e| e.to_string())?;
+-    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64 or 64x32 skin")?;
++    let skin = process_legacy_skin(w, h, &rgba).ok_or("not a 64x64, 64x32 or 128x128 skin")?;
+     Ok((skin, model == "slim"))
+ }

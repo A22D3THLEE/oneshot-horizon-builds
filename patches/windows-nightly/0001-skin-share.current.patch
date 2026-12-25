@@ -1,0 +1,15 @@
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index b9ea543..64acf6f 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1609,7 +1609,9 @@ fn login_once(
+                     c.send(
+                         &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                             transaction: q.transaction,
+-                            payload: None,
++                            payload: (q.channel == crate::skin_share::CHANNEL)
++                                .then(crate::skin_share::answer)
++                                .flatten(),
+                         })
+                         .encode(),
+                     )

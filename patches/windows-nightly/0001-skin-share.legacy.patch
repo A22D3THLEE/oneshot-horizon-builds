@@ -1,0 +1,21 @@
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index dddb2f5..1edff2a 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1394,10 +1394,15 @@ fn run(
+                 c.enable_encryption(&secret);
+             }
+             login::Clientbound::CustomQuery(q) => {
++                // An offline-mode server asking for the launcher's signed skin (skin_share.rs); every other
++                // channel is unknown here, as in vanilla.
++                let payload = (q.channel == crate::skin_share::CHANNEL)
++                    .then(crate::skin_share::answer)
++                    .flatten();
+                 c.send(
+                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                         transaction: q.transaction,
+-                        payload: None,
++                        payload,
+                     })
+                     .encode(),
+                 )

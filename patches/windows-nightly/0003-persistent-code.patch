@@ -108,7 +108,7 @@ diff --git a/crates/horizon-friends/src/host.rs b/crates/horizon-friends/src/hos
 index 243a6fd..871b9a0 100644
 --- a/crates/horizon-friends/src/host.rs
 +++ b/crates/horizon-friends/src/host.rs
-@@ -10,15 +10,17 @@ use crate::{
+@@ -10,11 +10,13 @@ use crate::{
      Code, PathMode,
      crypto::{self, Role},
      direct,
@@ -119,14 +119,10 @@ index 243a6fd..871b9a0 100644
 -    wire::{self, FromRelay, ToRelay},
 +    wire::{self, ErrorCode, FromRelay, ToRelay},
  };
++use std::path::PathBuf;
  use std::{
      collections::HashMap,
      io::{self, BufReader},
-     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
-+    path::PathBuf,
-     sync::{
-         Arc, Mutex,
-         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 @@ -48,6 +50,9 @@ pub const MAX_WRONG: u32 = 5;
  /// 20 bits, keeps working directly throughout where it carries a reachable
  /// direct endpoint: after the relay stops, the published invite names no
