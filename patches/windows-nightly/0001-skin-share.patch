@@ -75,8 +75,7 @@ diff --git a/crates/horizon-client/src/game/network/remote/skins.rs b/crates/hor
 index 3d6cc70..42163ef 100644
 --- a/crates/horizon-client/src/game/network/remote/skins.rs
 +++ b/crates/horizon-client/src/game/network/remote/skins.rs
-@@ -320,6 +320,69 @@ impl Game<'_> {
-                 if let Some(cape) = horizon_client::skins::cape(&textures) {
+@@ -321,5 +321,68 @@ impl Game<'_> {
                      capes.insert(uuid, cape);
                  }
              }
