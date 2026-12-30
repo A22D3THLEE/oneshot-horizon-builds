@@ -1,25 +1,17 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5f134a8..6cb05f5 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2575,5 +2575,6 @@ dependencies = [
-  "horizon-command",
-  "horizon-core",
-  "horizon-engine-slots",
+@@ -2578,2 +2578,3 @@ dependencies = [
 + "horizon-friends",
   "horizon-game-discovery",
   "horizon-guest-stack",
 diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
-index 85a1342..83c38cd 100644
 --- a/crates/horizon-client-lib/Cargo.toml
 +++ b/crates/horizon-client-lib/Cargo.toml
-@@ -19,5 +19,6 @@
+@@ -19,2 +19,3 @@
++horizon-friends = { path = "../horizon-friends", optional = true }
  horizon-guest-stack = { path = "../horizon-guest-stack" }
  horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
- horizon-engine-slots = { path = "../horizon-engine-slots" }
-+horizon-friends = { path = "../horizon-friends", optional = true }
- horizon-hooks = { path = "../horizon-hooks" }
- horizon-mod-runtime = { path = "../horizon-mod-runtime" }
 @@ -145,3 +146,4 @@ test-anticheat-clock = []
  default = ["audio", "controllers"]
 +friends = ["dep:horizon-friends"]
@@ -513,12 +505,9 @@ index 0000000..3779834
 +    }
 +}
 diff --git a/crates/horizon-friends/src/game.rs b/crates/horizon-friends/src/game.rs
-index 6991297..6d9f71f 100644
 --- a/crates/horizon-friends/src/game.rs
 +++ b/crates/horizon-friends/src/game.rs
-@@ -79,7 +79,13 @@ impl Resolver for Invites {
-             game: VANILLA_VERSION.to_owned(),
-             path: PathMode::from_env(),
+@@ -81,5 +81,11 @@ impl Resolver for Invites {
          })
 -        .map_err(|e| e.to_string())?;
 +        .map_err(|e| {

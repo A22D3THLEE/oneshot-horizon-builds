@@ -1,0 +1,61 @@
+diff --git a/crates/horizon-client/src/game/network/friends.rs b/crates/horizon-client/src/game/network/friends.rs
+--- a/crates/horizon-client/src/game/network/friends.rs
++++ b/crates/horizon-client/src/game/network/friends.rs
+@@ -514,5 +514,7 @@ impl Game<'_> {
+                     match sharing.host.renew() {
+                         Ok(()) => {
++                            oneshot_invite(None);
++                            sharing.short = None;
+                             sharing.copy_next = true;
+                             sharing.wrong = 0;
+                             sharing.notice = None;
+diff --git a/crates/horizon-friends/src/host.rs b/crates/horizon-friends/src/host.rs
+--- a/crates/horizon-friends/src/host.rs
++++ b/crates/horizon-friends/src/host.rs
+@@ -394,5 +394,17 @@ impl Host {
+         let shared = &self.shared;
+         let mut invite = shared.invite.lock().unwrap();
++        // A manual renewal also retires the old OneShot short code. Keep the
++        // relay registration and respect a replacement made by the launcher.
++        if invite.is_some()
++            && let Some((path, id)) = shared.identity.lock().unwrap().as_mut()
++        {
++            let mut next = id.resecreted()?;
++            while next.code == id.code {
++                next = id.resecreted()?;
++            }
++            id.replace(path, &next)?;
++            *id = Identity::read(path).unwrap_or(next);
++        }
+         let Some(old) = invite.as_mut() else {
+             return Ok(());
+         };
+@@ -912,5 +912,8 @@ fn register(shared: &Arc<Shared>, relay_url: &str) -> io::Result<()> {
+         other => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
+     };
+-    let code = Code::new(&nameplate)?;
++    let code = match kept {
++        Some(id) if id.code.nameplate == nameplate => id.code,
++        _ => Code::new(&nameplate)?,
++    };
+     shared.guesses.lock().unwrap().registered();
+     *shared.control.lock().unwrap() = Some(control.try_clone()?);
+@@ -1060,7 +1075,17 @@ fn serve_relayed(
+         // hangs up has had its guess as well.
+         Err(_) => {
+-            let (count, retire) = shared.guesses.lock().unwrap().wrong(reserved.1);
++            let (count, retire, total) = {
++                let mut g = shared.guesses.lock().unwrap();
++                let (count, retire) = g.wrong(reserved.1);
++                (count, retire, g.total)
++            };
+             drop(reserved);
++            // Late results for a retired code must not update its replacement.
++            if let Some((path, id)) = shared.identity.lock().unwrap().as_ref()
++                && id.code == *code
++            {
++                let _ = id.store_wrong(path, total);
++            }
+             if let Some(count) = count {
+                 shared.emit(HostEvent::WrongCode { count });
+             }

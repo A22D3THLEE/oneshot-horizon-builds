@@ -202,14 +202,23 @@ jobs:
             fi
             for candidate in "${candidates[@]}"; do
               [[ -f "$candidate" ]] || continue
-              # The login handler and PNG validation changed in December. Each
-              # feature needs both its common edits and one matching variant.
-              # Feed both to one git apply so a mismatch leaves the tree clean.
+              # Keep each feature atomic: the common patch and its revision-specific
+              # pieces must all match before Git writes any file.
               case "$candidate" in
-                */windows-nightly/0001-skin-share.patch|*/windows-nightly/0004-hd-skins.patch)
-                  for variant in "${candidate%.patch}".{current,legacy}.patch; do
+                */windows-nightly/000[1346]-*.patch)
+                  prefix="${candidate%.patch}"
+                  extra=()
+                  if [[ "$name" == 0004-hd-skins ]]; then
+                    layout=fixed
+                    if grep -aFq 'pub const SKINS_PER_MAP_SLOT:' crates/horizon-client-render/src/hud.rs; then
+                      layout=lent
+                    fi
+                    extra=("$prefix.$layout.patch")
+                    [[ -f "${extra[0]}" ]] || exit 1
+                  fi
+                  for variant in "$prefix".{current,legacy}.patch; do
                     [[ -f "$variant" ]] || continue
-                    if cat "$candidate" "$variant" | git apply --whitespace=nowarn; then
+                    if cat "$candidate" "$variant" "${extra[@]}" | git apply --whitespace=nowarn; then
                       echo "Selected $(basename "$variant")"
                       ok=1; break
                     fi

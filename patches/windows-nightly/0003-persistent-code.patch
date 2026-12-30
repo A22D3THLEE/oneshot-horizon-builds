@@ -1,9 +1,7 @@
 diff --git a/crates/horizon-client/assets/horizon/lang/en_us.json b/crates/horizon-client/assets/horizon/lang/en_us.json
-index 6876fee..17089c0 100644
 --- a/crates/horizon-client/assets/horizon/lang/en_us.json
 +++ b/crates/horizon-client/assets/horizon/lang/en_us.json
-@@ -605,8 +605,9 @@
-   "horizon.friends.troubleshooting": "Troubleshooting...",
+@@ -606,5 +606,6 @@
    "horizon.friends.stopped": "Stopped sharing the invite code.",
    "horizon.friends.short_code_changed": "Someone kept trying a wrong short code, so it changed.",
 +  "horizon.friends.short_code_renamed": "The Oneshot server gave you another short code: send your friends the new one.",
@@ -11,10 +9,7 @@ index 6876fee..17089c0 100644
 -  "horizon.friends.relay_stopped": "Too many wrong short codes, so the relay is off until you share again. Friends can still join with the full code.",
 +  "horizon.friends.relay_stopped": "Too many wrong short codes, so the relay is off until you share again; your short code will change then. Friends can still join with the full code.",
    "horizon.friends.code_ready": "Your invite code is ready: Game Menu, Play with Friends. Copy it and send it to your friends.",
-   "horizon.friends.share_failed": "Couldn't share the world: %s",
-   "horizon.friends.finding_route": "Finding how friends can reach you…",
 diff --git a/crates/horizon-client/src/game/network/friends.rs b/crates/horizon-client/src/game/network/friends.rs
-index bc0fa7e..c9f1e00 100644
 --- a/crates/horizon-client/src/game/network/friends.rs
 +++ b/crates/horizon-client/src/game/network/friends.rs
 @@ -25,6 +25,8 @@ pub(super) struct Sharing {
@@ -49,7 +44,7 @@ index bc0fa7e..c9f1e00 100644
              wrong: 0,
              notice: None,
              copied: None,
-@@ -172,15 +183,29 @@ impl Game<'_> {
+@@ -172,10 +183,22 @@ impl Game<'_> {
          for event in sharing.host.poll() {
              match event {
                  HostEvent::Code(code) => {
@@ -70,25 +65,16 @@ index bc0fa7e..c9f1e00 100644
 +                        ));
 +                    }
 +                    if short.is_some() {
++                        sharing.short = short;
                          sharing.wrong = 0;
                      }
-                     announce = sharing.code.is_none();
-                     oneshot_invite(Some(&code));
-+                    if short.is_some() {
-+                        sharing.short = short;
-+                    }
-                     sharing.code = Some(code);
-                 }
-                 HostEvent::WrongCode { count } => {
-@@ -196,7 +221,7 @@ impl Game<'_> {
+@@ -196,5 +221,5 @@ impl Game<'_> {
                  HostEvent::RelayStopped => {
                      let text = lang::get_or(
                          "horizon.friends.relay_stopped",
 -                        "Too many wrong short codes, so the relay is off until you share again. Friends can still join with the full code.",
 +                        "Too many wrong short codes, so the relay is off until you share again; your short code will change then. Friends can still join with the full code.",
                      );
-                     sharing.notice = Some(text.clone());
-                     stopped = Some(text);
 diff --git a/crates/horizon-friends/src/guest.rs b/crates/horizon-friends/src/guest.rs
 index bb817d8..4a3ad1b 100644
 --- a/crates/horizon-friends/src/guest.rs
@@ -105,16 +91,11 @@ index bb817d8..4a3ad1b 100644
          }
          other => return Err(JoinError::Failed(format!("unexpected answer {other:?}"))),
 diff --git a/crates/horizon-friends/src/host.rs b/crates/horizon-friends/src/host.rs
-index 243a6fd..871b9a0 100644
 --- a/crates/horizon-friends/src/host.rs
 +++ b/crates/horizon-friends/src/host.rs
-@@ -10,11 +10,13 @@ use crate::{
-     Code, PathMode,
-     crypto::{self, Role},
-     direct,
-+    identity::{self, Identity},
-     invite::{Invite, RelayRef},
+@@ -14,6 +14,8 @@ use crate::{
      reach::{self, Reach, Verdict},
++    identity::{self, Identity},
      resolve_relay, session,
 -    wire::{self, FromRelay, ToRelay},
 +    wire::{self, ErrorCode, FromRelay, ToRelay},
@@ -122,7 +103,6 @@ index 243a6fd..871b9a0 100644
 +use std::path::PathBuf;
  use std::{
      collections::HashMap,
-     io::{self, BufReader},
 @@ -48,6 +50,9 @@ pub const MAX_WRONG: u32 = 5;
  /// 20 bits, keeps working directly throughout where it carries a reachable
  /// direct endpoint: after the relay stops, the published invite names no
@@ -133,22 +113,16 @@ index 243a6fd..871b9a0 100644
  pub const MAX_WRONG_TOTAL: u32 = 50;
  /// The longest wait before registering again after a retired short code.
  const MAX_RETIRE_DELAY: Duration = Duration::from_secs(300);
-@@ -217,6 +222,11 @@ struct Shared {
+@@ -217,3 +222,8 @@ struct Shared {
      wrong: AtomicU32,
      guesses: Mutex<Guesses>,
-     reach: Mutex<Option<Reach>>,
 +    /// The player's own short code and its file (`HORIZON_FRIENDS_IDENTITY`).
 +    identity: Mutex<Option<(PathBuf, Identity)>>,
 +    /// False once the relay answered a claim with `bad_request`: it predates
 +    /// kept codes, so the host registers for a new one each time.
 +    claims: AtomicBool,
- }
- impl Shared {
-     fn emit(&self, e: HostEvent) {
-@@ -261,6 +271,21 @@ impl Host {
-     /// Start sharing in the background: the code arrives as an event once
-     /// the host knows its addresses (a few seconds).
-     pub fn start(config: HostConfig) -> io::Result<Self> {
+     reach: Mutex<Option<Reach>>,
+@@ -264,3 +274,18 @@ impl Host {
 +        let identity = config.relay.as_ref().and(identity::path()).and_then(|path| {
 +            let id = Identity::load_or_create(&path).ok()?;
 +            if id.wrong < MAX_WRONG_TOTAL {
@@ -167,22 +141,16 @@ index 243a6fd..871b9a0 100644
          let (tx, events) = channel();
          let (listeners, port) = direct::listen(config.port).or_else(|_| direct::listen(0))?;
          let shared = Arc::new(Shared {
-@@ -277,8 +302,10 @@ impl Host {
+@@ -277,5 +302,7 @@ impl Host {
              sessions: AtomicUsize::new(0),
              handshakes: Mutex::new(HashMap::new()),
              wrong: AtomicU32::new(0),
 -            guesses: Mutex::new(Guesses::default()),
 +            guesses: Mutex::new(guesses),
-             reach: Mutex::new(None),
 +            identity: Mutex::new(identity),
 +            claims: AtomicBool::new(true),
-         });
-         let mut threads = Vec::new();
-         let s = shared.clone();
-@@ -605,6 +632,14 @@ fn run_relay(shared: Arc<Shared>, relay: String) {
-                         }
-                     }
-                     Next::Stop => {
+             reach: Mutex::new(None),
+@@ -609,2 +636,10 @@ fn run_relay(shared: Arc<Shared>, relay: String) {
 +                        // The kept code's secret had its guesses: the next
 +                        // session shows a new one.
 +                        if let Some((path, id)) = shared.identity.lock().unwrap().as_mut()
@@ -191,10 +159,9 @@ index 243a6fd..871b9a0 100644
 +                        {
 +                            *id = fresh;
 +                        }
-                         shared.publish(None);
                          shared.emit(HostEvent::RelayStopped);
                          break;
-@@ -635,25 +670,81 @@ fn register(shared: &Arc<Shared>, relay_url: &str) -> io::Result<()> {
+@@ -635,21 +670,74 @@ fn register(shared: &Arc<Shared>, relay_url: &str) -> io::Result<()> {
      // the attach connections, whose observed address is the one that counts.
      let (mut control, relay) = connect_relay(relay_url, None)?;
      control.set_read_timeout(Some(Duration::from_secs(70)))?;
@@ -273,43 +240,13 @@ index 243a6fd..871b9a0 100644
          }
          other => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
      };
--    let code = Code::new(&nameplate)?;
-+    let code = match kept {
-+        Some(id) if id.code.nameplate == nameplate => id.code,
-+        _ => Code::new(&nameplate)?,
-+    };
-     *shared.control.lock().unwrap() = Some(control.try_clone()?);
-     if shared.stopped() {
-         let _ = control.shutdown(Shutdown::Both);
-@@ -751,8 +842,18 @@ fn serve_relayed(
-         // reads the guest's, so a peer that checks it against its guess and
-         // hangs up has had its guess as well.
-         Err(_) => {
--            let (count, retire) = shared.guesses.lock().unwrap().wrong();
-+            let (count, retire, total) = {
-+                let mut g = shared.guesses.lock().unwrap();
-+                let (count, retire) = g.wrong();
-+                (count, retire, g.total)
-+            };
-             drop(reserved);
-+            // A guess on the kept code counts in its file, for every session.
-+            if let Some((path, id)) = shared.identity.lock().unwrap().as_ref()
-+                && id.code == *code
-+            {
-+                let _ = id.store_wrong(path, total);
-+            }
-             shared.emit(HostEvent::WrongCode { count });
-             if retire {
-                 // Retire the short code: dropping the control connection
-@@ -864,6 +965,8 @@ mod tests {
+@@ -864,4 +965,6 @@ mod tests {
              handshakes: Mutex::new(HashMap::new()),
              wrong: AtomicU32::new(0),
              guesses: Mutex::new(Guesses::default()),
 +            identity: Mutex::new(None),
 +            claims: AtomicBool::new(true),
              reach: Mutex::new(None),
-         })
-     }
 diff --git a/crates/horizon-friends/src/identity.rs b/crates/horizon-friends/src/identity.rs
 new file mode 100644
 index 0000000..f33681b

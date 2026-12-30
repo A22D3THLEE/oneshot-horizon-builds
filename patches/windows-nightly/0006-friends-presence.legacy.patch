@@ -1,0 +1,8 @@
+diff --git a/crates/horizon-relay/tests/it/tunnel.rs b/crates/horizon-relay/tests/it/tunnel.rs
+--- a/crates/horizon-relay/tests/it/tunnel.rs
++++ b/crates/horizon-relay/tests/it/tunnel.rs
+@@ -55,3 +55,4 @@ fn generous() -> Config {
+         lan: echo_server(),
++        world: None,
+         protocol: PROTOCOL,
+         game: "26.3".into(),

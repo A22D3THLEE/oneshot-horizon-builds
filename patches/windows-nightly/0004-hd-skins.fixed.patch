@@ -1,0 +1,99 @@
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -1728,6 +1734,8 @@ impl Downloader {
+ /// for a frame and heads swapped textures as the slots went round.
+ pub struct SkinSlots {
+     capacity: usize,
++    /// HD slots (`hud::HD_SKIN_SLOTS`), numbered after the standard ones.
++    hd_capacity: usize,
+     /// Stored locations and their slot, the least recently drawn first.
+     slots: Vec<(String, usize)>,
+     /// Drawn in the last frame, or stored since: kept from eviction.
+@@ -1735,12 +1743,26 @@ pub struct SkinSlots {
+ }
+ impl SkinSlots {
+     pub fn new(capacity: usize) -> Self {
++        Self::with_hd(capacity, 0)
++    }
++    /// `capacity` 64x64 slots and `hd_capacity` HD ones (OneShot).
++    pub fn with_hd(capacity: usize, hd_capacity: usize) -> Self {
+         Self {
+             capacity,
++            hd_capacity,
+             slots: Vec::new(),
+             kept: Default::default(),
+         }
+     }
++    /// The atlas sprite of a slot `place` gave: `horizon/skin<n>`, or
++    /// `horizon/skin-hd<n>` for an HD one.
++    pub fn sprite(&self, slot: usize) -> String {
++        if slot < self.capacity {
++            format!("horizon/skin{slot}")
++        } else {
++            format!("horizon/skin-hd{}", slot - self.capacity)
++        }
++    }
+     /// The atlas was replaced (a resource pack reload): every slot is blank,
+     /// so no skin counts as stored and each uploads again.
+     pub fn forget(&mut self) {
+@@ -1766,18 +1788,36 @@ impl SkinSlots {
+     /// drawn one not kept, with the location it held. `None` while every
+     /// slot is kept.
+     pub fn place(&mut self, location: String) -> Option<(usize, Option<String>)> {
+-        if let Some((_, slot)) = self.slots.iter().find(|(l, _)| *l == location) {
+-            return Some((*slot, None));
+-        }
+-        let (slot, evicted) = if self.slots.len() < self.capacity {
+-            (self.slots.len(), None)
++        self.place_sized(location, false)
++    }
++    /// `place` in the pool for the picture's size: the HD slots when `hd`
++    /// (a 128x128 picture), else the 64x64 ones. A location stored in the
++    /// other pool leaves it, so it never holds two slots.
++    pub fn place_sized(&mut self, location: String, hd: bool) -> Option<(usize, Option<String>)> {
++        let pool = if hd {
++            self.capacity..self.capacity + self.hd_capacity
+         } else {
+-            let i = self
+-                .slots
+-                .iter()
+-                .position(|(l, _)| !self.kept.contains(l))?;
+-            let (old, slot) = self.slots.remove(i);
+-            (slot, Some(old))
++            0..self.capacity
++        };
++        if let Some(i) = self.slots.iter().position(|(l, _)| *l == location) {
++            if pool.contains(&self.slots[i].1) {
++                return Some((self.slots[i].1, None));
++            }
++            self.slots.remove(i);
++        }
++        let free = pool
++            .clone()
++            .find(|s| !self.slots.iter().any(|(_, taken)| taken == s));
++        let (slot, evicted) = match free {
++            Some(slot) => (slot, None),
++            None => {
++                let i = self
++                    .slots
++                    .iter()
++                    .position(|(l, s)| pool.contains(s) && !self.kept.contains(l))?;
++                let (old, slot) = self.slots.remove(i);
++                (slot, Some(old))
++            }
+         };
+         self.kept.insert(location.clone());
+         self.slots.push((location, slot));
+diff --git a/crates/horizon-client/src/game/network/remote/skins.rs b/crates/horizon-client/src/game/network/remote/skins.rs
+--- a/crates/horizon-client/src/game/network/remote/skins.rs
++++ b/crates/horizon-client/src/game/network/remote/skins.rs
+@@ -588,7 +596,7 @@ impl Game<'_> {
+             .gui
+             .atlas
+             .sprites
+-            .get(&format!("horizon/skin{slot}"))
++            .get(&self.skin_slots.sprite(slot))
+             .copied()
+         else {
+             return;

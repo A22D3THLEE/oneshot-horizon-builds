@@ -1,20 +1,16 @@
 diff --git a/crates/horizon-client/src/game/network/friends.rs b/crates/horizon-client/src/game/network/friends.rs
-index c9f1e00..473ea50 100644
 --- a/crates/horizon-client/src/game/network/friends.rs
 +++ b/crates/horizon-client/src/game/network/friends.rs
-@@ -112,6 +112,12 @@ impl Game<'_> {
+@@ -112,3 +112,9 @@ impl Game<'_> {
              lan: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
              protocol: PROTOCOL_VERSION,
-             game: GAME_VERSION.to_owned(),
 +            // Friends see which world this is (presence).
 +            world: self
 +                .integrated
 +                .as_ref()
 +                .map(|h| h.world_name.clone())
 +                .filter(|n| !n.is_empty()),
-             relay: horizon_client::net::friends_relay_setting(),
-             path: PathMode::from_env(),
-             port: std::env::var("HORIZON_FRIENDS_PORT")
+             game: GAME_VERSION.to_owned(),
 diff --git a/crates/horizon-friends/src/host.rs b/crates/horizon-friends/src/host.rs
 index 871b9a0..153e2d4 100644
 --- a/crates/horizon-friends/src/host.rs
@@ -346,15 +342,3 @@ index 9504ed8..1f1a129 100644
      #[test]
      fn long_lines_and_garbage_are_refused() {
          let long = vec![b'a'; MAX_LINE + 1];
-diff --git a/crates/horizon-relay/tests/it/tunnel.rs b/crates/horizon-relay/tests/it/tunnel.rs
-index 27995d2..466f5cd 100644
---- a/crates/horizon-relay/tests/it/tunnel.rs
-+++ b/crates/horizon-relay/tests/it/tunnel.rs
-@@ -52,6 +52,7 @@ fn generous() -> Config {
- 
- fn start(relay: Option<&str>, path: PathMode) -> Host {
-     Host::start(HostConfig {
-+        world: None,
-         lan: echo_server(),
-         protocol: PROTOCOL,
-         game: "26.3".into(),

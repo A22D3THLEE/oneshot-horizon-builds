@@ -1,0 +1,32 @@
+diff --git a/crates/horizon-friends/src/host.rs b/crates/horizon-friends/src/host.rs
+--- a/crates/horizon-friends/src/host.rs
++++ b/crates/horizon-friends/src/host.rs
+@@ -728,4 +728,7 @@ fn register(shared: &Arc<Shared>, relay_url: &str) -> io::Result<()> {
+         other => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
+     };
+-    let code = Code::new(&nameplate)?;
++    let code = match kept {
++        Some(id) if id.code.nameplate == nameplate => id.code,
++        _ => Code::new(&nameplate)?,
++    };
+     *shared.control.lock().unwrap() = Some(control.try_clone()?);
+@@ -751,8 +842,18 @@ fn serve_relayed(
+         // reads the guest's, so a peer that checks it against its guess and
+         // hangs up has had its guess as well.
+         Err(_) => {
+-            let (count, retire) = shared.guesses.lock().unwrap().wrong();
++            let (count, retire, total) = {
++                let mut g = shared.guesses.lock().unwrap();
++                let (count, retire) = g.wrong();
++                (count, retire, g.total)
++            };
+             drop(reserved);
++            // A guess on the kept code counts in its file, for every session.
++            if let Some((path, id)) = shared.identity.lock().unwrap().as_ref()
++                && id.code == *code
++            {
++                let _ = id.store_wrong(path, total);
++            }
+             shared.emit(HostEvent::WrongCode { count });
+             if retire {
+                 // Retire the short code: dropping the control connection

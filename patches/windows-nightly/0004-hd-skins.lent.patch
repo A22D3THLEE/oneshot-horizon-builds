@@ -1,0 +1,139 @@
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -1940,4 +1940,97 @@ impl Downloader {
+ /// for a frame and heads swapped textures as the slots went round.
+ pub struct SkinSlots {
++    regular: SkinPool,
++    hd: SkinPool,
++}
++
++impl SkinSlots {
++    pub fn new(own: usize) -> Self {
++        Self::with_hd(own, 0)
++    }
++
++    pub fn with_hd(own: usize, hd: usize) -> Self {
++        Self { regular: SkinPool::new(own), hd: SkinPool::new(hd) }
++    }
++
++    pub fn forget(&mut self) {
++        self.regular.forget();
++        self.hd.forget();
++    }
++
++    pub fn lend(&mut self, extra: usize) -> Vec<String> {
++        self.regular.lend(extra)
++    }
++
++    pub fn contains(&self, location: &str) -> bool {
++        self.regular.contains(location) || self.hd.contains(location)
++    }
++
++    pub fn room(&self) -> usize {
++        self.regular.room() + self.hd.room()
++    }
++
++    pub fn next_frame(&mut self, drawn: std::collections::HashSet<String>) {
++        self.regular.next_frame(&drawn);
++        self.hd.next_frame(&drawn);
++    }
++
++    pub fn place(&mut self, location: String) -> Option<(usize, Option<String>)> {
++        self.place_sized(location, false)
++    }
++
++    /// Number the fixed slots first (regular, then HD). The regular pool
++    /// alone borrows map quarters, so giving them back never evicts HD skins.
++    pub fn place_sized(&mut self, location: String, hd: bool) -> Option<(usize, Option<String>)> {
++        if hd {
++            self.regular.release(&location);
++            let (slot, old) = self.hd.place(location)?;
++            Some((self.regular.own + slot, old))
++        } else {
++            self.hd.release(&location);
++            let (slot, old) = self.regular.place(location)?;
++            let offset = if slot < self.regular.own { 0 } else { self.hd.own };
++            Some((slot + offset, old))
++        }
++    }
++
++    /// Translate back to the numbering HudAtlas::skin_slot expects.
++    pub fn regular_slot(&self, slot: usize) -> Option<usize> {
++        if slot < self.regular.own {
++            Some(slot)
++        } else if slot < self.regular.own + self.hd.own {
++            None
++        } else {
++            Some(slot - self.hd.own)
++        }
++    }
++
++    pub fn sprite(&self, slot: usize) -> String {
++        match self.regular_slot(slot) {
++            None => format!("horizon/skin-hd{}", slot - self.regular.own),
++            Some(i) => format!("horizon/skin{i}"),
++        }
++    }
++}
++
++#[test]
++fn oneshot_hd_survives_map_reclaim() {
++    let mut slots = SkinSlots::with_hd(1, 1);
++    slots.lend(4);
++    assert_eq!(slots.place("regular".into()), Some((0, None)));
++    assert_eq!(slots.place_sized("hd".into(), true), Some((1, None)));
++    assert_eq!(slots.place("lent".into()), Some((2, None)));
++    assert_eq!(slots.regular_slot(2), Some(1));
++    assert_eq!(slots.regular_slot(1), None);
++    assert_eq!(slots.lend(0), vec!["lent".to_owned()]);
++    assert!(slots.contains("hd") && slots.contains("regular"));
++    assert_eq!(slots.room(), 0);
++    slots.next_frame(["hd".to_owned()].into());
++    assert_eq!(slots.place_sized("next".into(), true), None);
++    slots.forget();
++    assert_eq!(slots.room(), 2);
++    assert_eq!(slots.place_sized("hd".into(), true), Some((1, None)));
++}
++
++struct SkinPool {
+     /// The slots it always has.
+     own: usize,
+@@ -1952,5 +2045,11 @@ pub struct SkinSlots {
+     frame: u64,
+ }
+-impl SkinSlots {
++impl SkinPool {
++    fn release(&mut self, location: &str) {
++        if let Some((slot, last)) = self.slots.remove(location) {
++            self.free.insert(slot);
++            self.kept -= usize::from(last == self.frame);
++        }
++    }
+     pub fn new(own: usize) -> Self {
+         Self {
+@@ -2002,8 +2101,8 @@ impl SkinSlots {
+     /// (`Downloader::take_drawn`) become the most recently drawn, and keep
+     /// their slots through this frame's `place`s.
+-    pub fn next_frame(&mut self, drawn: std::collections::HashSet<String>) {
++    pub fn next_frame(&mut self, drawn: &std::collections::HashSet<String>) {
+         self.frame += 1;
+         self.kept = 0;
+-        for location in &drawn {
++        for location in drawn {
+             if let Some((_, last)) = self.slots.get_mut(location) {
+                 *last = self.frame;
+diff --git a/crates/horizon-client/src/game/network/remote/skins.rs b/crates/horizon-client/src/game/network/remote/skins.rs
+--- a/crates/horizon-client/src/game/network/remote/skins.rs
++++ b/crates/horizon-client/src/game/network/remote/skins.rs
+@@ -526,5 +526,9 @@ impl Game<'_> {
+             self.gui.atlas.sprites.remove(&old);
+         }
+-        let Some(mut rect) = self.gui.atlas.skin_slot(slot) else {
++        let rect = match self.skin_slots.regular_slot(slot) {
++            Some(regular) => self.gui.atlas.skin_slot(regular),
++            None => self.gui.atlas.sprites.get(&self.skin_slots.sprite(slot)).copied(),
++        };
++        let Some(mut rect) = rect else {
+             return;
+         };

@@ -46,11 +46,10 @@ diff --git a/crates/horizon-client/src/game/network/friends.rs b/crates/horizon-
          }
      }
  
-@@ -156,6 +180,7 @@
-                         sharing.wrong = 0;
-                     }
-                     announce = sharing.code.is_none();
+@@ -159,5 +183,6 @@
 +                    oneshot_invite(Some(&code));
                      sharing.code = Some(code);
                  }
                  HostEvent::WrongCode { count } => {
+                     sharing.wrong = count;
+                     sharing.notice = Some(lang::get_or(
